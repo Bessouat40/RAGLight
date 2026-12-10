@@ -15,6 +15,7 @@ EXAMPLE_PATHS = (
     "classic/openai_models.py",
     "classic/openai_compatible_endpoint.py",
     "agentic/custom_agent.py",
+    "agentic/floo_mcp_tool.py",
     "agentic/mcp_tool.py",
     "agentic/local_ollama.py",
     "extending/custom_components.py",
