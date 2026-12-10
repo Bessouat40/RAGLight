@@ -98,6 +98,24 @@ uv run python examples/agentic/mcp_tool.py \
 Use only MCP servers and tools you trust. Authentication and server startup
 are intentionally outside RAGLight's connection-lifecycle boundary.
 
+### Floo MCP tool
+
+Floo is a platform for building and running production web apps with an
+agent: hosting, Postgres, auth, scheduled jobs and storage, managed through
+its remote MCP server. This variant of the MCP tool example connects to that
+server directly, so there is no local MCP server to start. Set `FLOO_KEY` in
+your environment to your Floo API key; never put it in source code. The
+server also accepts OAuth. See https://getfloo.com/docs/guides/mcp for the
+full tool list. Floo offers a 7-day free trial.
+
+```bash
+uv sync --extra agentic-mcp --extra ollama --extra chroma
+export FLOO_KEY=<redacted>
+uv run python examples/agentic/floo_mcp_tool.py \
+  --tool list_apps \
+  --question "Use the Floo tool when it helps answer the question."
+```
+
 ## Extending RAGLight
 
 Neither example needs an optional integration extra:
@@ -123,5 +141,6 @@ uv run python examples/extending/registry_configuration.py
 | `agentic/local_ollama.py` | Running Ollama and pulled models |
 | `agentic/custom_agent.py` | None |
 | `agentic/mcp_tool.py` | Running Ollama and a connected MCP server |
+| `agentic/floo_mcp_tool.py` | Running Ollama, network access and `FLOO_KEY` |
 | `extending/custom_components.py` | None |
 | `extending/registry_configuration.py` | None |
