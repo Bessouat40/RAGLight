@@ -8,7 +8,7 @@ import unittest
 
 from raglight import RAGPipeline
 from raglight.integrations import default_registries
-from raglight.models import Document, FolderSource
+from raglight.models import Document, Eq, FolderSource
 
 
 class FakeLLM:
@@ -33,6 +33,15 @@ class InMemoryStore:
 
     def add_documents(self, documents):
         self.documents.extend(documents)
+
+    def replace_documents(self, documents, *, match):
+        assert isinstance(match, Eq)
+        self.documents[:] = [
+            document
+            for document in self.documents
+            if document.metadata.get(match.field) != match.value
+        ]
+        self.add_documents(documents)
 
     def similarity_search(self, question, k=5):
         matches = [

@@ -91,9 +91,6 @@ class MyVectorStore:
             raise NotImplementedError("this store does not support filtering")
         return [Document(page_content="RAGLight uses dependency injection.")][:k]
 
-    def add_documents(self, documents: list[Document]) -> None:
-        pass
-
 
 pipeline = RAGPipeline(
     llm=MyLLM(),
@@ -244,6 +241,10 @@ and one failed file does not discard successful files. Use
 `FolderSource` to customize discovery and processing. See
 [`examples/classic/directory_ingestion.py`](examples/classic/directory_ingestion.py)
 for a local Ollama and Chroma example.
+
+To reindex without retaining old chunks at the same path, pass
+`replace_on=["source"]`. For a composite identity, use the names of metadata
+fields supplied by your processor; see the [ingestion API](docs/public-api.md#directory-ingestion).
 
 ## Built-in integrations
 

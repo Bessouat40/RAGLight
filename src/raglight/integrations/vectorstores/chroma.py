@@ -4,7 +4,8 @@ import uuid
 from typing import List, Dict, Optional, Any, cast
 
 from ...contracts import EmbeddingModel
-from ...models import And, Document, Eq, In, Or, RetrievalFilter
+from ...models import And, Document, Eq, In, MatchNone, Or, RetrievalFilter
+from ...models.retrieval_filter import normalize_retrieval_filter
 
 try:
     from typing_extensions import override
@@ -20,7 +21,7 @@ except ModuleNotFoundError as error:
         feature="Chroma vector store support",
     )
 
-from ._base import VectorStoreAdapter
+from ._base import VectorStoreAdapter, matches_replacement
 
 
 class ChromaEmbeddingAdapter(EmbeddingFunction):
@@ -107,6 +108,36 @@ class ChromaVectorStore(VectorStoreAdapter):
         self._update_bm25(documents)
 
         logging.info("✅ Documents successfully added to the main collection.")
+
+    def replace_documents(
+        self, documents: List[Document], *, match: RetrievalFilter
+    ) -> None:
+        if not documents:
+            return
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            self.add_documents(documents)
+            return
+
+        candidates = self.collection.get(
+            where=_required_chroma_filter(match), include=["metadatas"]
+        )
+        previous_ids = [
+            chunk_id
+            for chunk_id, metadata in zip(
+                candidates["ids"], candidates["metadatas"] or [], strict=True
+            )
+            if matches_replacement(metadata or {}, match)
+        ]
+        if not previous_ids:
+            self.add_documents(documents)
+            return
+
+        batch_size = self.client.get_max_batch_size()
+        self._add_docs_to_collection(self.collection, documents)
+        for start in range(0, len(previous_ids), batch_size):
+            self.collection.delete(ids=previous_ids[start : start + batch_size])
+        self._reset_bm25(self.collection.get(include=["documents"])["documents"] or [])
 
     @override
     def add_class_documents(self, documents: List[Document]) -> None:

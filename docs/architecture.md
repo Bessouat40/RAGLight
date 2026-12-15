@@ -84,6 +84,10 @@ processors by extension through an injected registry, and persists chunks
 through `IngestionVectorStore`. It never imports a processor or storage SDK.
 Concrete vector stores do not traverse directories, and failed files are
 reported without hiding successful work.
+For opt-in replacement, the pipeline builds a metadata match from the
+incoming chunks with complete identities and passes it through
+`IngestionVectorStore`. The adapter owns write ordering and keeps its search
+indexes consistent with the new set.
 
 `raglight.agentic.AgenticPipeline` owns a separate bounded loop:
 

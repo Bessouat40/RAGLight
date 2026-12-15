@@ -20,7 +20,7 @@ from raglight.contracts import (
     Tracer,
     VectorStore,
 )
-from raglight.models import Document, RetrievalFilter
+from raglight.models import Document, Eq, RetrievalFilter
 
 
 class CustomLLM:
@@ -52,6 +52,11 @@ class CustomVectorStore:
 
 class CustomIngestionVectorStore(CustomVectorStore):
     def add_documents(self, documents: list[Document]) -> None:
+        self.documents = list(documents)
+
+    def replace_documents(
+        self, documents: list[Document], *, match: RetrievalFilter
+    ) -> None:
         self.documents = list(documents)
 
 
@@ -202,6 +207,7 @@ class BuiltInContractTests(unittest.TestCase):
             (
                 ("similarity_search", ("question", 3), {"retrieval_filter": None}),
                 ("add_documents", ([],), {}),
+                ("replace_documents", ([],), {"match": Eq("source", "notes.txt")}),
             ),
         )
 

@@ -8,7 +8,7 @@ import unittest
 
 from raglight import RAGPipeline
 from raglight.integrations import IntegrationRegistry
-from raglight.models import Document, FolderSource, IngestionFailure
+from raglight.models import And, Document, Eq, FolderSource, IngestionFailure, Or
 
 
 class StubLLM:
@@ -32,6 +32,7 @@ class RecordingStore:
         self.documents: list[Document] = []
         self.calls: list[list[Document]] = []
         self.rejected_content = rejected_content
+        self.match = None
 
     def add_documents(self, documents):
         copied = list(documents)
@@ -41,6 +42,10 @@ class RecordingStore:
         ):
             raise RuntimeError("store rejected document")
         self.documents.extend(copied)
+
+    def replace_documents(self, documents, *, match):
+        self.add_documents(documents)
+        self.match = match
 
     def similarity_search(self, question, k=5):
         return self.documents[:k]
@@ -112,6 +117,85 @@ class FolderSourceTests(unittest.TestCase):
 
 
 class DirectoryIngestionTests(unittest.TestCase):
+    def test_replacement_preserves_distinct_composite_keys_without_cross_matching(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                return {
+                    "chunks": [
+                        Document("a1", {"id": "a", "version": 1}),
+                        Document("a2", {"id": "a", "version": 1}),
+                        Document("b1", {"id": "b", "version": 2}),
+                        Document("unkeyed", {"version": 1}),
+                    ]
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "document.txt").touch()
+            store = RecordingStore()
+            pipeline = build_pipeline(store, processor_registry(txt=Processor()))
+            result = pipeline.ingest(
+                [FolderSource(path=directory)], replace_on=["id", "version"]
+            )
+
+        self.assertEqual(4, result.indexed_count)
+        self.assertEqual(
+            ["a1", "a2", "b1", "unkeyed"], [doc.page_content for doc in store.documents]
+        )
+        self.assertEqual(
+            Or(
+                And(Eq("id", "a"), Eq("version", 1)),
+                And(Eq("id", "b"), Eq("version", 2)),
+            ),
+            store.match,
+        )
+
+    def test_without_a_complete_identity_the_file_is_appended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "document.txt"
+            path.write_text("updated", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest(
+                [FolderSource(path=directory)], replace_on=["source", "id"]
+            )
+
+        self.assertEqual((), result.failures)
+        self.assertEqual(1, result.indexed_count)
+        self.assertEqual(["updated"], [doc.page_content for doc in store.documents])
+        self.assertIsNone(store.match)
+
+    def test_invalid_replacement_keys_are_rejected_before_indexing(self):
+        store = RecordingStore()
+        pipeline = build_pipeline(store, processor_registry(txt=RecordingProcessor()))
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = FolderSource(path=directory)
+            for keys in ([], "", [" "]):
+                with (
+                    self.subTest(keys=keys),
+                    self.assertRaisesRegex((TypeError, ValueError), "replace_on"),
+                ):
+                    pipeline.ingest([source], replace_on=keys)
+        self.assertEqual([], store.calls)
+
+    def test_ingestion_rejects_an_append_only_store_even_without_replacement(self):
+        class AppendOnlyStore:
+            def similarity_search(self, question, k=5):
+                return []
+
+            def add_documents(self, documents):
+                raise AssertionError("an incomplete store must not be used")
+
+        with tempfile.TemporaryDirectory() as directory:
+            pipeline = build_pipeline(
+                AppendOnlyStore(), processor_registry(txt=RecordingProcessor())
+            )
+            with self.assertRaisesRegex(TypeError, "replace_documents"):
+                pipeline.ingest([FolderSource(path=directory)])
+
     def test_recursive_ingestion_is_deterministic_and_reports_skipped_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "knowledge"

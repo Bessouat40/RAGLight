@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import unittest
 
 from raglight.integrations.chroma import ChromaVectorStore
 from raglight.integrations.qdrant import QdrantVectorStore
-from raglight.models import And, Document, Eq, In, MatchNone, Or
+from raglight import RAGPipeline
+from raglight.integrations import IntegrationRegistry
+from raglight.models import And, Document, Eq, FolderSource, In, MatchNone, Or
 
 
 class ConstantEmbeddings:
@@ -20,6 +23,134 @@ class ConstantEmbeddings:
 
 
 class ScopedVectorStoreIntegrationTests(unittest.TestCase):
+    def test_reingestion_replaces_all_chunks_with_the_same_composite_key(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                path = Path(file_path)
+                return {
+                    "chunks": [
+                        Document(
+                            text,
+                            (
+                                {"filename": path.name}
+                                if text.startswith("unkeyed")
+                                else {"id": 42.0, "filename": path.name}
+                            ),
+                        )
+                        for text in path.read_text(encoding="utf-8").splitlines()
+                    ]
+                }
+
+        class FailingEmbeddings(ConstantEmbeddings):
+            def embed_documents(self, texts):
+                if "fail" in texts:
+                    raise ValueError("embedding failed")
+                return super().embed_documents(texts)
+
+        class UnusedLLM:
+            def generate(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+            def generate_streaming(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+        registries = IntegrationRegistry("document processor")
+        registries.register("txt", Processor)
+        for provider in (ChromaVectorStore, QdrantVectorStore):
+            with (
+                self.subTest(provider=provider.__name__),
+                tempfile.TemporaryDirectory() as directory,
+                ExitStack() as cleanup,
+            ):
+                root = Path(directory)
+                embeddings = FailingEmbeddings()
+                store = provider(
+                    collection_name="replacement_test",
+                    embeddings_model=embeddings,
+                    persist_directory=str(root / "store"),
+                )
+                if isinstance(store, QdrantVectorStore):
+                    cleanup.callback(store.client.close)
+                pipeline = RAGPipeline(
+                    llm=UnusedLLM(),
+                    embeddings=embeddings,
+                    vector_store=store,
+                    document_processors=registries,
+                )
+                files = root / "files"
+                files.mkdir()
+                path = files / "file.txt"
+                path.write_text("old one\nold two\n", encoding="utf-8")
+                source = FolderSource(path=files)
+                store.add_documents(
+                    [
+                        Document("different id", {"id": 7.0, "filename": path.name}),
+                        Document(
+                            "different file", {"id": 42.0, "filename": "other.txt"}
+                        ),
+                        Document(
+                            "different id type", {"id": 42, "filename": path.name}
+                        ),
+                        Document("unkeyed old", {"filename": path.name}),
+                    ]
+                )
+                self.assertEqual(2, pipeline.ingest([source]).indexed_count)
+                self.assertEqual(2, pipeline.ingest([source]).indexed_count)
+                self.assertEqual(8, len(store.similarity_search("old", k=10)))
+
+                keys = ["id", "filename"]
+                path.write_text("", encoding="utf-8")
+                self.assertEqual(
+                    0, pipeline.ingest([source], replace_on=keys).indexed_count
+                )
+                self.assertEqual(8, len(store.similarity_search("old", k=10)))
+
+                path.write_text("fail", encoding="utf-8")
+                self.assertEqual(
+                    1, pipeline.ingest([source], replace_on=keys).failed_count
+                )
+                self.assertEqual(8, len(store.similarity_search("old", k=10)))
+
+                path.write_text("new one\nunkeyed new", encoding="utf-8")
+                result = pipeline.ingest([source], replace_on=keys)
+
+                self.assertEqual((), result.failures)
+                self.assertEqual(2, result.indexed_count)
+                expected = [
+                    "different file",
+                    "different id",
+                    "different id type",
+                    "new one",
+                    "unkeyed new",
+                    "unkeyed old",
+                ]
+                for mode in ("semantic", "bm25", "hybrid"):
+                    store.search_type = mode
+                    self.assertEqual(
+                        expected,
+                        sorted(
+                            doc.page_content
+                            for doc in store.similarity_search("old", k=10)
+                        ),
+                    )
+
+                cleanup.close()
+                reopened = provider(
+                    collection_name="replacement_test",
+                    embeddings_model=embeddings,
+                    persist_directory=str(root / "store"),
+                    search_type="bm25",
+                )
+                if isinstance(reopened, QdrantVectorStore):
+                    cleanup.callback(reopened.client.close)
+                self.assertEqual(
+                    expected,
+                    sorted(
+                        doc.page_content
+                        for doc in reopened.similarity_search("old", k=10)
+                    ),
+                )
+
     def test_qdrant_and_chroma_apply_the_same_filter_semantics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

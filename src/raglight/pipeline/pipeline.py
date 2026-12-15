@@ -124,13 +124,19 @@ class RAGPipeline:
 
         return ConversationSession(self, session_id=session_id, history=history)
 
-    def ingest(self, sources: Sequence[FolderSource]) -> IngestionResult:
-        """Discover, process, and index files from one or more directories."""
+    def ingest(
+        self,
+        sources: Sequence[FolderSource],
+        *,
+        replace_on: Sequence[str] | None = None,
+    ) -> IngestionResult:
+        """Index directory files, optionally replacing chunks with matching metadata."""
 
         return ingest_folders(
             sources,
             vector_store=self._vector_store,
             processors=self._document_processors,
+            replace_on=replace_on,
         )
 
     def generate(

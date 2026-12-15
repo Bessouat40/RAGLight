@@ -5,7 +5,7 @@ from typing import Any, List, Dict, Optional
 import logging
 
 from ...contracts import EmbeddingModel
-from ...models import Document, MatchNone, RetrievalFilter
+from ...models import And, Document, Eq, In, MatchNone, Or, RetrievalFilter
 from ...models.retrieval_filter import normalize_retrieval_filter
 from .bm25_index import BM25Index
 
@@ -46,6 +46,15 @@ class VectorStoreAdapter:
     def _update_bm25(self, documents: List[Document]) -> None:
         texts = [doc.page_content for doc in documents]
         self._bm25.add_documents(texts)
+        self._save_bm25()
+
+    def _reset_bm25(self, texts: List[str]) -> None:
+        index = BM25Index()
+        index.add_documents(texts)
+        self._bm25 = index
+        self._save_bm25()
+
+    def _save_bm25(self) -> None:
         bm25_path = self._bm25_path()
         if bm25_path:
             self._bm25.save(bm25_path)
@@ -143,3 +152,18 @@ class VectorStoreAdapter:
                 )
             return self._hybrid_search(question, k, retrieval_filter)
         return self._semantic_search(question, k, retrieval_filter, collection_name)
+
+
+def matches_replacement(metadata: Dict[str, Any], match: RetrievalFilter) -> bool:
+    """Compare scalar metadata exactly, without provider array or numeric coercion."""
+    if isinstance(match, And):
+        return all(matches_replacement(metadata, child) for child in match.filters)
+    if isinstance(match, Or):
+        return any(matches_replacement(metadata, child) for child in match.filters)
+    if isinstance(match, (Eq, In)):
+        value = metadata.get(match.field)
+        candidates = (match.value,) if isinstance(match, Eq) else match.values
+        return any(
+            type(value) is type(other) and value == other for other in candidates
+        )
+    return False

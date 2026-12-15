@@ -150,6 +150,52 @@ default_registries.document_processors.register(
 )
 ```
 
+By default, `ingest(..., replace_on=None)` appends chunks, so reingesting the
+same file can create duplicates. To replace all previously indexed chunks for
+the same file path, use the `source` metadata that ingestion adds to every
+chunk:
+
+```python
+result = pipeline.ingest([FolderSource(path="./knowledge")], replace_on=["source"])
+```
+
+For a custom identity such as `replace_on=["id", "filename"]`, populate
+`Document.metadata` in your document processor, for example
+`{"id": "doc-42", "filename": "guide.md"}` on each chunk of that document.
+RAGLight does not generate an `id` or `filename` metadata field. Use the same
+values and types on every reingestion, including the same path spelling for
+`source`. All specified fields must match on a stored chunk for it to be
+removed. Other chunks are kept, including those that match only some fields.
+
+`replace_on` must be a non-empty sequence of field names. An incoming chunk
+missing any of those fields is still indexed, but does not select old chunks
+for replacement. Complete identities must contain finite scalar values;
+invalid values report a processing failure before that file is written. A
+file with no new chunks does not delete anything.
+
+> **Warning:** Choose `replace_on` fields whose combined values identify a
+> single file in the collection. Chunks of the same file can share that
+> identity, but different files must use different values. Collisions are
+> not reported: if two files share an identity, the later file can remove
+> chunks just indexed for the earlier one, even in the same `ingest()` call.
+
+For example, `replace_on=["id", "type"]` lets an incoming chunk with
+`{"id": "tender-42", "type": "financial"}` replace older finance chunks for
+that tender, without removing its `answer` chunks. If you also reingest a
+matching `answer` identity, it will be replaced too. For framework docs,
+`["framework", "version", "filename"]` replaces one file in the same version
+while keeping other files and versions.
+
+Replacement is supported by Chroma and Qdrant. For each file, they find the
+IDs of matching old chunks, write all new chunks, then delete only the IDs
+found before the write. This keeps the old chunks if indexing the new ones
+fails and prevents chunks within one file from deleting each other. Both
+stores rebuild their BM25 index after a deletion.
+Replacement is not transactional: a failure after writing can leave duplicates
+or an out-of-date lexical index. Serialize writes to the same collection if
+you rely on replacement semantics. Qdrant reserves `page_content` for stored
+text and does not support double quotes in replacement field names.
+
 `IngestionResult` reports `discovered_count`, successful `processed_count`,
 indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
@@ -157,7 +203,9 @@ safe error messages. Processing and indexing failures are isolated per file.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)` to the retrieval contract. `from_config(...)`
+`add_documents(documents)` and `replace_documents(documents, *, match)` to the
+retrieval contract. A store missing either method raises `TypeError` even
+when `replace_on` is omitted. `from_config(...)`
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
@@ -236,7 +284,7 @@ inherit from a RAGLight base class and need no registration.
 | `LLM` | `generate(input)`, `generate_streaming(input)` |
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
-| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)` |
+| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)`, `replace_documents(documents, *, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |

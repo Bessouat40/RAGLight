@@ -64,10 +64,17 @@ class VectorStore(Protocol):
 
 @runtime_checkable
 class IngestionVectorStore(VectorStore, Protocol):
-    """Retrieve documents and persist processed document chunks."""
+    """Retrieve, add, and replace processed document chunks."""
 
     def add_documents(self, documents: list[Document]) -> None:
         """Persist document chunks for subsequent retrieval."""
+
+        ...
+
+    def replace_documents(
+        self, documents: list[Document], *, match: RetrievalFilter
+    ) -> None:
+        """Insert all new chunks, then remove only pre-existing chunks matching ``match``."""
 
         ...
 

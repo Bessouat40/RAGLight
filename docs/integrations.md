@@ -67,6 +67,12 @@ cannot apply a requested filter before top-k selection, it must raise an
 actionable error instead of ignoring the scope or filtering results afterward.
 Shared integration tests must prove parity with another built-in store and use
 documents whose relevance would expose an accidental unrestricted query.
+In `IngestionVectorStore.replace_documents`, use the supplied match to
+identify old chunks before inserting the new ones. Remove only those old
+chunks, not the new chunks that share the same metadata, and insert all
+incoming chunks even when they do not have a replacement identity. Keep
+secondary search indexes in sync. Do not remove old chunks if the new write
+fails.
 
 ## Pull request checklist
 
