@@ -191,6 +191,10 @@ IDs of matching old chunks, write all new chunks, then delete only the IDs
 found before the write. This keeps the old chunks if indexing the new ones
 fails and prevents chunks within one file from deleting each other. Both
 stores rebuild their BM25 index after a deletion.
+New and rebuilt lexical indexes retain document metadata. Hybrid search
+merges identical chunks without merging different sources that happen to
+share the same text. Existing text-only BM25 indexes remain readable, but
+entries retain no metadata until rebuilt from the vector store.
 Replacement is not transactional: a failure after writing can leave duplicates
 or an out-of-date lexical index. Serialize writes to the same collection if
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
@@ -416,8 +420,9 @@ accepts `query` and an optional `top_k`, searches the injected `VectorStore`,
 and applies the optional `Reranker`. `AgenticPipeline.generate()` and
 `agenerate()` accept `retrieval_filter`; the runtime binds that server-supplied
 scope to every invocation of the built-in retrieval tool, and the agent cannot
-override it through tool arguments. Tool source documents accumulate in the
-shared `RAGResponse.sources` value.
+override it through tool arguments. When available, `retrieve` labels excerpts
+with their `source` metadata. `RAGResponse.sources` retains distinct documents
+in their first-seen order.
 
 The default `LLMPlannerAgent` sends the question, available tool schemas,
 history, and completed observations to the injected `LLM`. Each response must
@@ -447,14 +452,20 @@ No inheritance or agent framework is required. `Agent`, `AgentTool`,
 `AgentContext`, `AgentDecision`, `AgentStep`, `ToolObservation`, `ToolResult`,
 and `ToolSpec` are public from `raglight.agentic`.
 
-Every decision consumes one of `max_steps`. Tool failures are returned to the
-next decision as `ToolObservation(is_error=True)` and recorded as failed
+Every decision attempt consumes one of `max_steps`. The built-in planner gets
+feedback when it returns an invalid decision, and its last step accepts only a
+final answer. Set `max_steps` to at least two to allow both retrieval and a
+final answer. Custom agents retain control of their decisions. Tool failures
+are returned to the next decision as `ToolObservation(is_error=True)` and recorded as failed
 `ExecutionEvent` values. If the agent does not return a final answer in time,
-`AgentStepLimitError` includes the trace identifier and completed events.
+`AgentStepLimitError` includes the trace identifier and recorded events.
 
 `generate()` is the synchronous entry point. Agents and tools may also return
 awaitables; use `await agenerate(...)` from an async application. Calling
 `generate()` inside an active event loop raises an actionable error.
+`agenerate()` runs built-in synchronous planning and retrieval in worker
+threads; injected LLMs, vector stores, and rerankers must support that usage.
+Custom agents and tools should use non-blocking awaitables when they do I/O.
 
 Agentic conversation state is explicit and isolated:
 

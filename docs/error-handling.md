@@ -33,4 +33,7 @@ Agentic tool exceptions are converted into failed `tool` execution events and
 error observations so the next bounded decision can recover. They are not
 silently ignored. If no final answer is produced within the configured budget,
 `AgentStepLimitError` exposes the trace identifier and completed immutable
-events. Invalid agent decisions fail immediately with `AgentDecisionError`.
+events. Invalid decisions from the built-in planner are recorded as failed
+`agent_decision` events and the next attempt receives validation feedback if
+budget remains. Direct calls to `LLMPlannerAgent.decide()` still raise
+`AgentDecisionError` on invalid output.

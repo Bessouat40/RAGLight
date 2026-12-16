@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 import inspect
 from time import perf_counter
-from typing import Any, TypeVar
+from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
 from ..contracts import EmbeddingModel, LLM, Reranker, Tracer, VectorStore
@@ -27,11 +27,12 @@ from .models import (
     ToolObservation,
     ToolResult,
 )
-from .planner import LLMPlannerAgent
+from .planner import AgentDecisionError, LLMPlannerAgent
 from .session import AgenticSession
 from .tools import RetrievalTool, ToolRegistry
 
 ResultT = TypeVar("ResultT")
+Params = ParamSpec("Params")
 
 
 class AgenticPipeline:
@@ -54,11 +55,11 @@ class AgenticPipeline:
             raise ValueError("max_steps must be greater than zero")
         if top_k < 1:
             raise ValueError("top_k must be greater than zero")
-        self._llm = llm
         self._embeddings = embeddings
         self._vector_store = vector_store
         self._reranker = reranker
-        self._agent = agent or LLMPlannerAgent(llm)
+        self._agent = agent
+        self._planner = LLMPlannerAgent(llm)
         self._max_steps = max_steps
         self._top_k = top_k
         self._tracer = tracer
@@ -90,10 +91,11 @@ class AgenticPipeline:
             asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(
-                self.agenerate(
+                self._agenerate(
                     question,
                     history=history,
                     retrieval_filter=retrieval_filter,
+                    offload=False,
                 )
             )
         raise RuntimeError(
@@ -110,6 +112,18 @@ class AgenticPipeline:
     ) -> RAGResponse:
         """Run the bounded loop and await asynchronous agents or tools."""
 
+        return await self._agenerate(
+            question, history=history, retrieval_filter=retrieval_filter, offload=True
+        )
+
+    async def _agenerate(
+        self,
+        question: str,
+        *,
+        history: Sequence[Mapping[str, str]],
+        retrieval_filter: RetrievalFilter | None,
+        offload: bool,
+    ) -> RAGResponse:
         trace_id = str(uuid4())
         with self._observe(
             name="raglight.agentic",
@@ -123,6 +137,7 @@ class AgenticPipeline:
                 history=history,
                 retrieval_filter=retrieval_filter,
                 trace_id=trace_id,
+                offload=offload,
             )
             trace.update(
                 output={"answer": response.answer},
@@ -137,6 +152,7 @@ class AgenticPipeline:
         history: Sequence[Mapping[str, str]],
         retrieval_filter: RetrievalFilter | None,
         trace_id: str,
+        offload: bool,
     ) -> RAGResponse:
         """Execute one agent loop inside an optional active trace."""
 
@@ -148,6 +164,7 @@ class AgenticPipeline:
         events: list[ExecutionEvent] = []
         timings: dict[str, float] = {}
         sources: list[Document] = []
+        decision_error: AgentDecisionError | None = None
 
         for step_number in range(1, self._max_steps + 1):
             context = AgentContext(
@@ -162,7 +179,42 @@ class AgenticPipeline:
                 as_type="agent",
                 input={"question": normalized_question, "step": step_number},
             ) as decision_observation:
-                decision = await self._resolve(self._agent.decide(context))
+                try:
+                    if self._agent is not None:
+                        decision = await self._resolve(self._agent.decide(context))
+                    else:
+                        decision = await self._call_builtin(
+                            offload,
+                            self._planner._decide,
+                            context,
+                            final_only=step_number == self._max_steps,
+                            previous_error=(
+                                str(decision_error)
+                                if decision_error is not None
+                                else None
+                            ),
+                        )
+                except AgentDecisionError as error:
+                    if self._agent is not None:
+                        raise
+                    decision_error = error
+                    duration = self._elapsed_ms(decision_started)
+                    timings[f"decision_{step_number}"] = duration
+                    events.append(
+                        ExecutionEvent(
+                            stage="agent_decision",
+                            status="failed",
+                            duration_ms=duration,
+                            message=str(error),
+                            metrics={"step": step_number},
+                            metadata={"step": step_number},
+                        )
+                    )
+                    decision_observation.update(
+                        level="ERROR", status_message=str(error)
+                    )
+                    continue
+                decision_error = None
                 decision_observation.update(
                     output={
                         "type": getattr(decision, "type", None),
@@ -223,7 +275,9 @@ class AgenticPipeline:
                     tool = self._tools.get(decision.tool_name)
                     tool_result: ToolResult | Awaitable[ToolResult]
                     if isinstance(tool, RetrievalTool):
-                        tool_result = tool.run_scoped(
+                        tool_result = await self._call_builtin(
+                            offload,
+                            tool.run_scoped,
                             decision.arguments,
                             retrieval_filter=retrieval_filter,
                         )
@@ -238,7 +292,9 @@ class AgenticPipeline:
                         sources=result.sources,
                         metadata=result.metadata,
                     )
-                    sources.extend(result.sources)
+                    for source in result.sources:
+                        if source not in sources:
+                            sources.append(source)
                     status: ExecutionStatus = "completed"
                     message = f"Tool '{decision.tool_name}' completed."
                     metrics = {"source_count": len(result.sources)}
@@ -278,7 +334,19 @@ class AgenticPipeline:
             max_steps=self._max_steps,
             trace_id=trace_id,
             events=events,
-        )
+        ) from decision_error
+
+    @staticmethod
+    async def _call_builtin(
+        offload: bool,
+        fn: Callable[Params, ResultT],
+        /,
+        *args: Params.args,
+        **kwargs: Params.kwargs,
+    ) -> ResultT:
+        if offload:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        return fn(*args, **kwargs)
 
     @staticmethod
     async def _resolve(value: ResultT | Awaitable[ResultT]) -> ResultT:

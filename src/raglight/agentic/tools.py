@@ -162,7 +162,11 @@ class RetrievalTool:
                 effective_top_k,
             )
         content = "\n\n".join(
-            f"[{index}] {document.page_content}"
+            (
+                f"[{index}] {document.metadata['source']}: {document.page_content}"
+                if document.metadata.get("source")
+                else f"[{index}] {document.page_content}"
+            )
             for index, document in enumerate(documents, start=1)
         )
         return ToolResult(

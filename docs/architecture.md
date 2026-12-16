@@ -100,7 +100,9 @@ question -> decide -> optional tool -> observe -> decide -> final RAGResponse
 The runtime always registers retrieval as an agent tool. Custom tools and a
 custom structural `Agent` may be injected directly. The default agent uses the
 injected LLM as a JSON decision planner. Tool failures become structured
-observations and failed execution events so a later decision can recover. An
+observations and failed execution events so a later decision can recover.
+Invalid built-in planner decisions also consume budget and provide feedback.
+The built-in planner reserves the last decision for an answer, not a tool. An
 unfinished loop raises a typed error after its explicit step budget.
 
 Agentic and classic pipelines share only contracts and domain models. Neither

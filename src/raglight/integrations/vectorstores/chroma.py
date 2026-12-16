@@ -87,13 +87,18 @@ class ChromaVectorStore(VectorStoreAdapter):
         if bm25_path and bm25_path.exists():
             self._bm25.load(bm25_path)
         elif search_type in ("bm25", "hybrid"):
-            self._rebuild_bm25_from_chroma()
+            self._bm25.add_documents(self._read_bm25_documents())
 
-    def _rebuild_bm25_from_chroma(self) -> None:
-        result = self.collection.get()
-        texts = result.get("documents") or []
-        if texts:
-            self._bm25.add_documents(texts)
+    def _read_bm25_documents(self) -> List[Document]:
+        result = self.collection.get(include=["documents", "metadatas"])
+        return [
+            Document(text, metadata or {})
+            for text, metadata in zip(
+                result.get("documents") or [],
+                result.get("metadatas") or [],
+                strict=True,
+            )
+        ]
 
     @override
     def add_documents(self, documents: List[Document]) -> None:
@@ -137,7 +142,7 @@ class ChromaVectorStore(VectorStoreAdapter):
         self._add_docs_to_collection(self.collection, documents)
         for start in range(0, len(previous_ids), batch_size):
             self.collection.delete(ids=previous_ids[start : start + batch_size])
-        self._reset_bm25(self.collection.get(include=["documents"])["documents"] or [])
+        self._reset_bm25(self._read_bm25_documents())
 
     @override
     def add_class_documents(self, documents: List[Document]) -> None:

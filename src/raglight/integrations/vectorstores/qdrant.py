@@ -74,18 +74,16 @@ class QdrantVectorStore(VectorStoreAdapter):
 
     def _rebuild_bm25_from_qdrant(self) -> None:
         try:
-            records, _ = self.client.scroll(
-                collection_name=self.collection_name, limit=10_000, with_payload=True
-            )
-            texts = [
-                r.payload.get("page_content", "")
-                for r in records
-                if r.payload and r.payload.get("page_content")
-            ]
-            if texts:
-                self._bm25.add_documents(texts)
+            self._bm25.add_documents(self._read_bm25_documents())
         except Exception as e:
             logging.warning(f"Could not rebuild BM25 from Qdrant: {e}")
+
+    def _read_bm25_documents(self) -> List[Document]:
+        return [
+            self._document_from_payload(record.payload)
+            for record in self._scroll()
+            if record.payload and "page_content" in record.payload
+        ]
 
     def _ensure_collection(self, name: str) -> None:
         from qdrant_client.models import Distance, VectorParams
@@ -137,12 +135,12 @@ class QdrantVectorStore(VectorStoreAdapter):
             query_filter=_to_qdrant_filter(retrieval_filter),
         ).points
 
-        docs = []
-        for hit in results:
-            payload = hit.payload or {}
-            page_content = payload.pop("page_content", "")
-            docs.append(Document(page_content=page_content, metadata=payload))
-        return docs
+        return [self._document_from_payload(hit.payload) for hit in results]
+
+    @staticmethod
+    def _document_from_payload(payload: dict | None) -> Document:
+        metadata = dict(payload or {})
+        return Document(metadata.pop("page_content", ""), metadata)
 
     @override
     def add_documents(self, documents: List[Document]) -> None:
@@ -180,13 +178,7 @@ class QdrantVectorStore(VectorStoreAdapter):
             points_selector=previous_ids,
             wait=True,
         )
-        self._reset_bm25(
-            [
-                record.payload["page_content"]
-                for record in self._scroll()
-                if record.payload and "page_content" in record.payload
-            ]
-        )
+        self._reset_bm25(self._read_bm25_documents())
 
     def _scroll(self, match: Filter | None = None) -> Iterator[Record]:
         offset = None

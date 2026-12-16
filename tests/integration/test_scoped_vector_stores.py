@@ -126,12 +126,16 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 ]
                 for mode in ("semantic", "bm25", "hybrid"):
                     store.search_type = mode
+                    found = store.similarity_search("old", k=10)
                     self.assertEqual(
                         expected,
-                        sorted(
-                            doc.page_content
-                            for doc in store.similarity_search("old", k=10)
-                        ),
+                        sorted(doc.page_content for doc in found),
+                    )
+                    self.assertEqual(
+                        str(path),
+                        next(
+                            doc for doc in found if doc.page_content == "new one"
+                        ).metadata["source"],
                     )
 
                 cleanup.close()
@@ -143,13 +147,10 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 )
                 if isinstance(reopened, QdrantVectorStore):
                     cleanup.callback(reopened.client.close)
-                self.assertEqual(
-                    expected,
-                    sorted(
-                        doc.page_content
-                        for doc in reopened.similarity_search("old", k=10)
-                    ),
-                )
+                found = reopened.similarity_search("old", k=10)
+                self.assertEqual(expected, sorted(doc.page_content for doc in found))
+                new_chunk = next(doc for doc in found if doc.page_content == "new one")
+                self.assertEqual(str(path), new_chunk.metadata["source"])
 
     def test_qdrant_and_chroma_apply_the_same_filter_semantics(self):
         with tempfile.TemporaryDirectory() as directory:

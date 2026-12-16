@@ -19,8 +19,10 @@ no agentic mode flag.
 The agentic runtime owns structural `Agent` and `AgentTool` contracts, a tool
 registry, the built-in retrieval tool, the LLM-backed JSON planner, bounded
 execution, and isolated sessions. Every decision consumes one configured
-step. Tool failures become observations; exhausting the budget raises a typed
-error with completed events.
+step. Tool failures become observations; invalid decisions from the built-in
+planner become validation feedback. The built-in planner reserves its last
+step for a final answer. Exhausting the budget raises a typed error with
+recorded events.
 
 Custom agents are injected directly. This permits framework adapters without
 making any framework a core dependency. MCP tools are asynchronous adapters

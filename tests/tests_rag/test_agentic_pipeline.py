@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from threading import Barrier
+from threading import Barrier, get_ident
 import unittest
 
 from raglight.agentic import (
@@ -296,6 +296,45 @@ class AgenticPipelineTests(unittest.TestCase):
         response = asyncio.run(pipeline.agenerate("Run asynchronously"))
 
         self.assertEqual("async-ready", response.answer)
+
+    def test_default_planning_and_retrieval_do_not_block_the_async_calling_thread(self):
+        planner_threads = []
+        retrieval_threads = []
+
+        class PlanningLLM(FakeLLM):
+            def generate(self, input):
+                planner_threads.append(get_ident())
+                if len(planner_threads) == 1:
+                    return '{"type":"tool","tool_name":"retrieve","arguments":{"query":"test"}}'
+                return super().generate(input)
+
+        class RecordingStore(FakeVectorStore):
+            def similarity_search(self, question, k=5):
+                retrieval_threads.append(get_ident())
+                return super().similarity_search(question, k)
+
+        calling_thread = get_ident()
+        pipeline = self.build_pipeline(
+            agent=None, llm=PlanningLLM(), vector_store=RecordingStore(), max_steps=2
+        )
+
+        response = asyncio.run(pipeline.agenerate("Test async runtime"))
+
+        self.assertEqual("built-in answer", response.answer)
+        self.assertEqual(2, len(planner_threads))
+        self.assertEqual(1, len(retrieval_threads))
+        self.assertNotIn(calling_thread, planner_threads + retrieval_threads)
+
+    def test_repeated_retrieval_keeps_only_distinct_sources_in_the_response(self):
+        call = AgentDecision.call_tool("retrieve", {"query": "architecture"})
+        agent = ScriptedAgent(call, call, AgentDecision.final("Done."))
+        pipeline = self.build_pipeline(agent=agent)
+
+        response = pipeline.generate("Explain the architecture")
+
+        self.assertEqual(
+            ["first", "second"], [doc.page_content for doc in response.sources]
+        )
 
     def test_agentic_pipeline_emits_a_native_trace(self):
         tracer = RecordingTracer()

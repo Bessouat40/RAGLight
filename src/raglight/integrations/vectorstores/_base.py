@@ -44,13 +44,12 @@ class VectorStoreAdapter:
         return Path(self.persist_directory) / f"bm25_{collection_name}.json"
 
     def _update_bm25(self, documents: List[Document]) -> None:
-        texts = [doc.page_content for doc in documents]
-        self._bm25.add_documents(texts)
+        self._bm25.add_documents(documents)
         self._save_bm25()
 
-    def _reset_bm25(self, texts: List[str]) -> None:
+    def _reset_bm25(self, documents: List[Document]) -> None:
         index = BM25Index()
-        index.add_documents(texts)
+        index.add_documents(documents)
         self._bm25 = index
         self._save_bm25()
 
@@ -60,25 +59,28 @@ class VectorStoreAdapter:
             self._bm25.save(bm25_path)
 
     def _bm25_search(self, question: str, k: int) -> List[Document]:
-        results = self._bm25.search(question, k)
-        docs = []
-        for idx, _score in results:
-            if idx < len(self._bm25.corpus):
-                docs.append(Document(page_content=self._bm25.corpus[idx]))
-        return docs
+        return [
+            self._bm25.documents[idx] for idx, _score in self._bm25.search(question, k)
+        ]
 
     def _rrf(
         self, ranked_lists: List[List[Document]], k_rrf: int = 60
     ) -> List[Document]:
-        scores: Dict[str, float] = {}
-        doc_map: Dict[str, Document] = {}
+        scores: Dict[tuple[str, int], float] = {}
+        by_text: Dict[str, List[Document]] = {}
         for ranked in ranked_lists:
+            seen = set()
             for rank, doc in enumerate(ranked):
-                key = doc.page_content[:100]
+                variants = by_text.setdefault(doc.page_content, [])
+                if doc not in variants:
+                    variants.append(doc)
+                key = (doc.page_content, variants.index(doc))
+                if key in seen:
+                    continue
+                seen.add(key)
                 scores[key] = scores.get(key, 0) + 1 / (k_rrf + rank + 1)
-                doc_map[key] = doc
         sorted_keys = sorted(scores, key=scores.__getitem__, reverse=True)
-        return [doc_map[k] for k in sorted_keys]
+        return [by_text[text][variant] for text, variant in sorted_keys]
 
     def _hybrid_search(
         self,
