@@ -7,7 +7,7 @@ from typing import Any
 from ..agentic import AgenticPipeline
 from ..pipeline import RAGPipeline
 from ..registry import IntegrationRegistries
-from .app import Services
+from .dependencies import Services
 from .auth import build_authenticator
 from .documents import DocumentService
 from .jobs import JobStore, MemoryJobStore, RedisJobStore
