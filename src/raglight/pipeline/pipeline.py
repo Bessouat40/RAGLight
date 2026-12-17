@@ -129,6 +129,7 @@ class RAGPipeline:
         sources: Sequence[FolderSource],
         *,
         replace_on: Sequence[str] | None = None,
+        skip_unchanged: bool = False,
     ) -> IngestionResult:
         """Index directory files, optionally replacing chunks with matching metadata."""
 
@@ -137,6 +138,7 @@ class RAGPipeline:
             vector_store=self._vector_store,
             processors=self._document_processors,
             replace_on=replace_on,
+            skip_unchanged=skip_unchanged,
         )
 
     def generate(

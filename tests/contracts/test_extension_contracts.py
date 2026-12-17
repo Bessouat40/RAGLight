@@ -59,6 +59,9 @@ class CustomIngestionVectorStore(CustomVectorStore):
     ) -> None:
         self.documents = list(documents)
 
+    def has_documents(self, *, match: RetrievalFilter) -> bool:
+        return bool(getattr(self, "documents", []))
+
 
 class CustomReranker:
     def rerank(
@@ -208,6 +211,7 @@ class BuiltInContractTests(unittest.TestCase):
                 ("similarity_search", ("question", 3), {"retrieval_filter": None}),
                 ("add_documents", ([],), {}),
                 ("replace_documents", ([],), {"match": Eq("source", "notes.txt")}),
+                ("has_documents", (), {"match": Eq("source", "notes.txt")}),
             ),
         )
 

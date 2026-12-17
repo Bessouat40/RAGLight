@@ -64,7 +64,7 @@ class VectorStore(Protocol):
 
 @runtime_checkable
 class IngestionVectorStore(VectorStore, Protocol):
-    """Retrieve, add, and replace processed document chunks."""
+    """Retrieve, add, replace, and look up processed document chunks."""
 
     def add_documents(self, documents: list[Document]) -> None:
         """Persist document chunks for subsequent retrieval."""
@@ -75,6 +75,11 @@ class IngestionVectorStore(VectorStore, Protocol):
         self, documents: list[Document], *, match: RetrievalFilter
     ) -> None:
         """Insert all new chunks, then remove only pre-existing chunks matching ``match``."""
+
+        ...
+
+    def has_documents(self, *, match: RetrievalFilter) -> bool:
+        """Return whether a stored chunk matches ``match`` with exact scalar types."""
 
         ...
 

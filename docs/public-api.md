@@ -175,9 +175,11 @@ file with no new chunks does not delete anything.
 
 > **Warning:** Choose `replace_on` fields whose combined values identify a
 > single file in the collection. Chunks of the same file can share that
-> identity, but different files must use different values. Collisions are
-> not reported: if two files share an identity, the later file can remove
-> chunks just indexed for the earlier one, even in the same `ingest()` call.
+> identity, but different files must use different values. Within one
+> `ingest()` call, a file whose identity was already used by another file is
+> reported as a `processing` failure and not written, so the earlier file's
+> chunks are kept. Collisions across separate calls, or with a file skipped as
+> unchanged, are not detected: the later file removes the earlier one's chunks.
 
 For example, `replace_on=["id", "type"]` lets an incoming chunk with
 `{"id": "tender-42", "type": "financial"}` replace older finance chunks for
@@ -200,6 +202,26 @@ or an out-of-date lexical index. Serialize writes to the same collection if
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
 text and does not support double quotes in replacement field names.
 
+Every chunk also receives a `content_hash` metadata field: a SHA-256 of the
+file bytes and the source's `chunk_size` and `chunk_overlap`. Like `source`,
+it overrides a value supplied by the processor. Pass `skip_unchanged=True` to
+skip a file whose `source` and `content_hash` already exist in the store,
+before it is parsed or embedded:
+
+```python
+result = pipeline.ingest(
+    [FolderSource(path="./knowledge")],
+    replace_on=["source"],
+    skip_unchanged=True,
+)
+```
+
+Skipped files appear in `skipped` with reason `"unchanged"`. Changing the
+chunk settings reprocesses the file; changing the processor implementation
+does not, so pass `skip_unchanged=False` once after such a change. Combine it
+with `replace_on`: on its own, a changed file is appended next to its older
+version. A failed store lookup is reported as an `indexing` failure.
+
 `IngestionResult` reports `discovered_count`, successful `processed_count`,
 indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
@@ -207,9 +229,10 @@ safe error messages. Processing and indexing failures are isolated per file.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)` and `replace_documents(documents, *, match)` to the
-retrieval contract. A store missing either method raises `TypeError` even
-when `replace_on` is omitted. `from_config(...)`
+`add_documents(documents)`, `replace_documents(documents, *, match)`, and
+`has_documents(*, match)` to the retrieval contract. A store missing any of
+them raises `TypeError` even when `replace_on` and `skip_unchanged` are
+omitted. `from_config(...)`
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
@@ -288,7 +311,7 @@ inherit from a RAGLight base class and need no registration.
 | `LLM` | `generate(input)`, `generate_streaming(input)` |
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
-| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)`, `replace_documents(documents, *, match)` |
+| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)`, `replace_documents(documents, *, match)`, `has_documents(*, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |

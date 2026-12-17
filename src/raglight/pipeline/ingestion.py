@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import hashlib
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,6 +36,7 @@ def ingest_folders(
     vector_store: object,
     processors: DocumentProcessorRegistry | None,
     replace_on: Sequence[str] | None = None,
+    skip_unchanged: bool = False,
 ) -> IngestionResult:
     """Discover, process, and persist files in deterministic order."""
 
@@ -44,7 +46,8 @@ def ingest_folders(
         raise RuntimeError("directory ingestion requires a document processor registry")
     if not isinstance(vector_store, IngestionVectorStore):
         raise TypeError(
-            "directory ingestion requires a vector store with add_documents and replace_documents"
+            "directory ingestion requires a vector store with add_documents, "
+            "replace_documents, and has_documents"
         )
 
     replace_fields: tuple[str, ...] = ()
@@ -66,6 +69,7 @@ def ingest_folders(
     indexed_count = 0
     skipped: list[IngestionSkip] = []
     failures: list[IngestionFailure] = []
+    claimed_identities: dict[Identity, str] = {}
 
     for source, root in validated_sources:
         discovered, discovery_failures = _discover_files(root, source)
@@ -85,13 +89,51 @@ def ingest_folders(
                 continue
 
             try:
+                content_hash = _content_hash(path, source)
+            except OSError as error:
+                failures.append(
+                    IngestionFailure(
+                        path=str(path),
+                        stage="processing",
+                        error=_error_message(error),
+                    )
+                )
+                continue
+
+            if skip_unchanged:
+                try:
+                    unchanged = vector_store.has_documents(
+                        match=And(
+                            Eq("source", str(path)),
+                            Eq("content_hash", content_hash),
+                        )
+                    )
+                except Exception as error:
+                    failures.append(
+                        IngestionFailure(
+                            path=str(path),
+                            stage="indexing",
+                            error=_error_message(error),
+                        )
+                    )
+                    continue
+                if unchanged:
+                    skipped.append(IngestionSkip(path=str(path), reason="unchanged"))
+                    continue
+
+            try:
                 processor = processors.create(extension)
                 processed = processor.process(
                     str(path),
                     chunk_size=source.chunk_size,
                     chunk_overlap=source.chunk_overlap,
                 )
-                chunks, match = _prepare_chunks(processed, path, replace_fields)
+                chunks, match, identities = _prepare_chunks(
+                    processed, path, replace_fields, content_hash
+                )
+                _claim_identities(
+                    identities, str(path), replace_fields, claimed_identities
+                )
             except Exception as error:
                 failures.append(
                     IngestionFailure(
@@ -177,11 +219,46 @@ def _discover_files(
     return discovered, failures
 
 
+Identity = tuple[tuple[type, object], ...]
+
+
+def _content_hash(path: Path, source: FolderSource) -> str:
+    """Fingerprint file bytes and the chunk settings that shape its chunks."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    digest.update(f"\0{source.chunk_size}\0{source.chunk_overlap}".encode())
+    return digest.hexdigest()
+
+
+def _claim_identities(
+    identities: Sequence[Identity],
+    path: str,
+    fields: tuple[str, ...],
+    claimed: dict[Identity, str],
+) -> None:
+    """Reject identities that another file already used in this ingestion."""
+
+    for identity in identities:
+        owner = claimed.get(identity)
+        if owner is not None and owner != path:
+            values = {field: value for field, (_, value) in zip(fields, identity)}
+            raise ValueError(
+                f"replace_on identity {values!r} is already used by {owner} "
+                "in this ingestion"
+            )
+    for identity in identities:
+        claimed.setdefault(identity, path)
+
+
 def _prepare_chunks(
     processed: dict[str, list[Document]],
     path: Path,
     replace_fields: tuple[str, ...],
-) -> tuple[list[Document], RetrievalFilter | None]:
+    content_hash: str,
+) -> tuple[list[Document], RetrievalFilter | None, list[Identity]]:
     if not isinstance(processed, dict):
         raise TypeError("document processor must return a dictionary")
     chunks = processed.get("chunks")
@@ -189,11 +266,15 @@ def _prepare_chunks(
         raise TypeError("document processor result must contain a 'chunks' list")
 
     normalized: list[Document] = []
-    matches: dict[tuple[tuple[type, object], ...], RetrievalFilter] = {}
+    matches: dict[Identity, RetrievalFilter] = {}
     for chunk in chunks:
         if not isinstance(chunk, Document):
             raise TypeError("document processor chunks must be Document values")
-        metadata = {**chunk.metadata, "source": str(path)}
+        metadata = {
+            **chunk.metadata,
+            "source": str(path),
+            "content_hash": content_hash,
+        }
         if replace_fields and all(field in metadata for field in replace_fields):
             terms = _replacement_terms(metadata, replace_fields)
             identity = tuple((type(term.value), term.value) for term in terms)
@@ -210,7 +291,7 @@ def _prepare_chunks(
         if len(matches) > 1
         else next(iter(matches.values()), None)
     )
-    return normalized, match
+    return normalized, match, list(matches)
 
 
 def _replacement_terms(metadata: dict[str, Any], fields: tuple[str, ...]) -> list[Eq]:

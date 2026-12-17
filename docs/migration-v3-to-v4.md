@@ -279,9 +279,10 @@ processor under its file extension in the injected processor registry.
 Existing `ingest(...)` calls still append. To replace the old chunks when
 reindexing the same path, pass `replace_on=["source"]`. For a custom identity,
 populate those fields in `Document.metadata` and pass their names instead.
-Custom stores used for ingestion must implement both `add_documents` and
-`replace_documents` on `IngestionVectorStore`. Retrieval-only stores are
-unchanged.
+To skip files whose content and chunk settings are unchanged, also pass
+`skip_unchanged=True`. Custom stores used for ingestion must implement
+`add_documents`, `replace_documents`, and `has_documents` on
+`IngestionVectorStore`. Retrieval-only stores are unchanged.
 
 ## Compatibility
 

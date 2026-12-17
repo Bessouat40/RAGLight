@@ -180,6 +180,15 @@ class QdrantVectorStore(VectorStoreAdapter):
         )
         self._reset_bm25(self._read_bm25_documents())
 
+    def has_documents(self, *, match: RetrievalFilter) -> bool:
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            return False
+        return any(
+            matches_replacement(record.payload or {}, match)
+            for record in self._scroll(_to_qdrant_filter(match, literal_fields=True))
+        )
+
     def _scroll(self, match: Filter | None = None) -> Iterator[Record]:
         offset = None
         while True:

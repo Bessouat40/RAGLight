@@ -144,6 +144,18 @@ class ChromaVectorStore(VectorStoreAdapter):
             self.collection.delete(ids=previous_ids[start : start + batch_size])
         self._reset_bm25(self._read_bm25_documents())
 
+    def has_documents(self, *, match: RetrievalFilter) -> bool:
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            return False
+        candidates = self.collection.get(
+            where=_required_chroma_filter(match), include=["metadatas"]
+        )
+        return any(
+            matches_replacement(metadata or {}, match)
+            for metadata in candidates["metadatas"] or []
+        )
+
     @override
     def add_class_documents(self, documents: List[Document]) -> None:
         if not documents:

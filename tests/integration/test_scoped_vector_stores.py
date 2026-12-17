@@ -152,6 +152,74 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 new_chunk = next(doc for doc in found if doc.page_content == "new one")
                 self.assertEqual(str(path), new_chunk.metadata["source"])
 
+    def test_unchanged_files_are_skipped_and_lookups_match_exact_types(self):
+        class Processor:
+            def __init__(self):
+                self.calls = 0
+
+            def process(self, file_path, chunk_size, chunk_overlap):
+                self.calls += 1
+                text = Path(file_path).read_text(encoding="utf-8")
+                return {"chunks": [Document(text, {"id": 1})]}
+
+        class UnusedLLM:
+            def generate(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+            def generate_streaming(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+        for provider in (ChromaVectorStore, QdrantVectorStore):
+            with (
+                self.subTest(provider=provider.__name__),
+                tempfile.TemporaryDirectory() as directory,
+                ExitStack() as cleanup,
+            ):
+                root = Path(directory)
+                store = provider(
+                    collection_name="unchanged_test",
+                    embeddings_model=ConstantEmbeddings(),
+                    persist_directory=str(root / "store"),
+                )
+                if isinstance(store, QdrantVectorStore):
+                    cleanup.callback(store.client.close)
+                processor = Processor()
+                registries = IntegrationRegistry("document processor")
+                registries.register("txt", lambda: processor)
+                pipeline = RAGPipeline(
+                    llm=UnusedLLM(),
+                    embeddings=ConstantEmbeddings(),
+                    vector_store=store,
+                    document_processors=registries,
+                )
+                files = root / "files"
+                files.mkdir()
+                path = files / "file.txt"
+                path.write_text("version one", encoding="utf-8")
+                source = FolderSource(path=files)
+
+                self.assertFalse(store.has_documents(match=Eq("source", str(path))))
+                pipeline.ingest([source], replace_on=["source"], skip_unchanged=True)
+                skipped = pipeline.ingest(
+                    [source], replace_on=["source"], skip_unchanged=True
+                )
+                self.assertEqual(
+                    ("unchanged",), tuple(s.reason for s in skipped.skipped)
+                )
+                self.assertEqual(1, processor.calls)
+
+                self.assertTrue(store.has_documents(match=Eq("id", 1)))
+                self.assertFalse(store.has_documents(match=Eq("id", 1.0)))
+                self.assertFalse(store.has_documents(match=Eq("id", True)))
+                self.assertFalse(store.has_documents(match=MatchNone()))
+
+                path.write_text("version two", encoding="utf-8")
+                pipeline.ingest([source], replace_on=["source"], skip_unchanged=True)
+                self.assertEqual(
+                    ["version two"],
+                    [doc.page_content for doc in store.similarity_search("v", k=10)],
+                )
+
     def test_qdrant_and_chroma_apply_the_same_filter_semantics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
