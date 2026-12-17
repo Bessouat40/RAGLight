@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 import inspect
+import re
 from time import perf_counter
-from typing import Any, TypeVar
+from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
-from ..contracts import EmbeddingModel, LLM, Reranker, Tracer, VectorStore
+from ..models.history import DEFAULT_MAX_HISTORY_TURNS
+from ..contracts import (
+    BrowsableVectorStore,
+    EmbeddingModel,
+    LLM,
+    Reranker,
+    Tracer,
+    VectorStore,
+)
 from ..models import (
     Document,
     ExecutionEvent,
@@ -27,11 +36,18 @@ from .models import (
     ToolObservation,
     ToolResult,
 )
-from .planner import LLMPlannerAgent
+from .planner import DEFAULT_MAX_CONTEXT_CHARS, AgentDecisionError, LLMPlannerAgent
 from .session import AgenticSession
-from .tools import RetrievalTool, ToolRegistry
+from .tools import (
+    SCOPED_TOOLS,
+    KnowledgeBaseDescriptionTool,
+    ReadDocumentTool,
+    RetrievalTool,
+    ToolRegistry,
+)
 
 ResultT = TypeVar("ResultT")
+Params = ParamSpec("Params")
 
 
 class AgenticPipeline:
@@ -46,19 +62,20 @@ class AgenticPipeline:
         tools: Sequence[AgentTool] = (),
         agent: Agent | None = None,
         reranker: Reranker | None = None,
-        max_steps: int = 4,
+        max_steps: int = 6,
         top_k: int = 5,
         tracer: Tracer | None = None,
+        max_context_chars: int = DEFAULT_MAX_CONTEXT_CHARS,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be greater than zero")
         if top_k < 1:
             raise ValueError("top_k must be greater than zero")
-        self._llm = llm
         self._embeddings = embeddings
         self._vector_store = vector_store
         self._reranker = reranker
-        self._agent = agent or LLMPlannerAgent(llm)
+        self._agent = agent
+        self._planner = LLMPlannerAgent(llm, max_context_chars=max_context_chars)
         self._max_steps = max_steps
         self._top_k = top_k
         self._tracer = tracer
@@ -66,6 +83,9 @@ class AgenticPipeline:
         self._tools.register(
             RetrievalTool(vector_store, top_k=top_k, reranker=reranker)
         )
+        if isinstance(vector_store, BrowsableVectorStore):
+            self._tools.register(KnowledgeBaseDescriptionTool(vector_store))
+            self._tools.register(ReadDocumentTool(vector_store))
         for tool in tools:
             self._tools.register(tool)
 
@@ -74,8 +94,14 @@ class AgenticPipeline:
         *,
         session_id: str | None = None,
         history: Sequence[Mapping[str, str]] = (),
+        max_history_turns: int | None = DEFAULT_MAX_HISTORY_TURNS,
     ) -> AgenticSession:
-        return AgenticSession(self, session_id=session_id, history=history)
+        return AgenticSession(
+            self,
+            session_id=session_id,
+            history=history,
+            max_history_turns=max_history_turns,
+        )
 
     def generate(
         self,
@@ -90,10 +116,11 @@ class AgenticPipeline:
             asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(
-                self.agenerate(
+                self._agenerate(
                     question,
                     history=history,
                     retrieval_filter=retrieval_filter,
+                    offload=False,
                 )
             )
         raise RuntimeError(
@@ -110,6 +137,18 @@ class AgenticPipeline:
     ) -> RAGResponse:
         """Run the bounded loop and await asynchronous agents or tools."""
 
+        return await self._agenerate(
+            question, history=history, retrieval_filter=retrieval_filter, offload=True
+        )
+
+    async def _agenerate(
+        self,
+        question: str,
+        *,
+        history: Sequence[Mapping[str, str]],
+        retrieval_filter: RetrievalFilter | None,
+        offload: bool,
+    ) -> RAGResponse:
         trace_id = str(uuid4())
         with self._observe(
             name="raglight.agentic",
@@ -123,6 +162,7 @@ class AgenticPipeline:
                 history=history,
                 retrieval_filter=retrieval_filter,
                 trace_id=trace_id,
+                offload=offload,
             )
             trace.update(
                 output={"answer": response.answer},
@@ -137,6 +177,7 @@ class AgenticPipeline:
         history: Sequence[Mapping[str, str]],
         retrieval_filter: RetrievalFilter | None,
         trace_id: str,
+        offload: bool,
     ) -> RAGResponse:
         """Execute one agent loop inside an optional active trace."""
 
@@ -148,6 +189,14 @@ class AgenticPipeline:
         events: list[ExecutionEvent] = []
         timings: dict[str, float] = {}
         sources: list[Document] = []
+        decision_error: AgentDecisionError | None = None
+
+        def cite(document: Document) -> int:
+            for number, known in enumerate(sources, start=1):
+                if known == document:
+                    return number
+            sources.append(document)
+            return len(sources)
 
         for step_number in range(1, self._max_steps + 1):
             context = AgentContext(
@@ -162,7 +211,43 @@ class AgenticPipeline:
                 as_type="agent",
                 input={"question": normalized_question, "step": step_number},
             ) as decision_observation:
-                decision = await self._resolve(self._agent.decide(context))
+                try:
+                    if self._agent is not None:
+                        decision = await self._resolve(self._agent.decide(context))
+                    else:
+                        decision = await self._call_builtin(
+                            offload,
+                            self._planner._decide,
+                            context,
+                            final_only=step_number == self._max_steps,
+                            remaining_steps=self._max_steps - step_number + 1,
+                            previous_error=(
+                                str(decision_error)
+                                if decision_error is not None
+                                else None
+                            ),
+                        )
+                except AgentDecisionError as error:
+                    if self._agent is not None:
+                        raise
+                    decision_error = error
+                    duration = self._elapsed_ms(decision_started)
+                    timings[f"decision_{step_number}"] = duration
+                    events.append(
+                        ExecutionEvent(
+                            stage="agent_decision",
+                            status="failed",
+                            duration_ms=duration,
+                            message=str(error),
+                            metrics={"step": step_number},
+                            metadata={"step": step_number},
+                        )
+                    )
+                    decision_observation.update(
+                        level="ERROR", status_message=str(error)
+                    )
+                    continue
+                decision_error = None
                 decision_observation.update(
                     output={
                         "type": getattr(decision, "type", None),
@@ -203,6 +288,7 @@ class AgenticPipeline:
                         "steps": step_number,
                         "max_steps": self._max_steps,
                         "termination": "final",
+                        "cited_sources": _cited_numbers(decision.answer, len(sources)),
                         "tools_used": [
                             step.decision.tool_name
                             for step in steps
@@ -222,10 +308,13 @@ class AgenticPipeline:
                 try:
                     tool = self._tools.get(decision.tool_name)
                     tool_result: ToolResult | Awaitable[ToolResult]
-                    if isinstance(tool, RetrievalTool):
-                        tool_result = tool.run_scoped(
+                    if isinstance(tool, SCOPED_TOOLS):
+                        tool_result = await self._call_builtin(
+                            offload,
+                            tool.run_scoped,
                             decision.arguments,
                             retrieval_filter=retrieval_filter,
+                            cite=cite,
                         )
                     else:
                         tool_result = tool.run(decision.arguments)
@@ -237,8 +326,8 @@ class AgenticPipeline:
                         content=result.content,
                         sources=result.sources,
                         metadata=result.metadata,
+                        citations=[cite(source) for source in result.sources],
                     )
-                    sources.extend(result.sources)
                     status: ExecutionStatus = "completed"
                     message = f"Tool '{decision.tool_name}' completed."
                     metrics = {"source_count": len(result.sources)}
@@ -278,7 +367,19 @@ class AgenticPipeline:
             max_steps=self._max_steps,
             trace_id=trace_id,
             events=events,
-        )
+        ) from decision_error
+
+    @staticmethod
+    async def _call_builtin(
+        offload: bool,
+        fn: Callable[Params, ResultT],
+        /,
+        *args: Params.args,
+        **kwargs: Params.kwargs,
+    ) -> ResultT:
+        if offload:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        return fn(*args, **kwargs)
 
     @staticmethod
     async def _resolve(value: ResultT | Awaitable[ResultT]) -> ResultT:
@@ -294,6 +395,13 @@ class AgenticPipeline:
     @staticmethod
     def _elapsed_ms(started: float) -> float:
         return max(0.0, (perf_counter() - started) * 1000)
+
+
+def _cited_numbers(answer: str, source_count: int) -> list[int]:
+    """Return the distinct valid ``[n]`` citations in an answer, ascending."""
+
+    numbers = {int(match) for match in re.findall(r"\[(\d+)\]", answer)}
+    return sorted(number for number in numbers if 1 <= number <= source_count)
 
 
 class _NullObservation:

@@ -8,7 +8,15 @@ import unittest
 
 from raglight import RAGPipeline
 from raglight.integrations import IntegrationRegistry
-from raglight.models import Document, FolderSource, IngestionFailure
+from raglight.models import (
+    And,
+    Document,
+    Eq,
+    FolderSource,
+    IngestionFailure,
+    IngestionSkip,
+    Or,
+)
 
 
 class StubLLM:
@@ -32,6 +40,8 @@ class RecordingStore:
         self.documents: list[Document] = []
         self.calls: list[list[Document]] = []
         self.rejected_content = rejected_content
+        self.match = None
+        self.lookups = []
 
     def add_documents(self, documents):
         copied = list(documents)
@@ -42,8 +52,24 @@ class RecordingStore:
             raise RuntimeError("store rejected document")
         self.documents.extend(copied)
 
+    def replace_documents(self, documents, *, match):
+        self.add_documents(documents)
+        self.match = match
+
+    def get_documents(self, *, match=None, limit):
+        self.lookups.append(match)
+        return [d for d in self.documents if matches(d.metadata, match)][:limit]
+
     def similarity_search(self, question, k=5):
         return self.documents[:k]
+
+
+def matches(metadata, match):
+    if isinstance(match, And):
+        return all(matches(metadata, child) for child in match.filters)
+    if isinstance(match, Or):
+        return any(matches(metadata, child) for child in match.filters)
+    return match.field in metadata and metadata[match.field] == match.value
 
 
 class AlternateRecordingStore(RecordingStore):
@@ -112,6 +138,224 @@ class FolderSourceTests(unittest.TestCase):
 
 
 class DirectoryIngestionTests(unittest.TestCase):
+    def test_replacement_preserves_distinct_composite_keys_without_cross_matching(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                return {
+                    "chunks": [
+                        Document("a1", {"id": "a", "version": 1}),
+                        Document("a2", {"id": "a", "version": 1}),
+                        Document("b1", {"id": "b", "version": 2}),
+                        Document("unkeyed", {"version": 1}),
+                    ]
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "document.txt").touch()
+            store = RecordingStore()
+            pipeline = build_pipeline(store, processor_registry(txt=Processor()))
+            result = pipeline.ingest(
+                [FolderSource(path=directory)], replace_on=["id", "version"]
+            )
+
+        self.assertEqual(4, result.indexed_count)
+        self.assertEqual(
+            ["a1", "a2", "b1", "unkeyed"], [doc.page_content for doc in store.documents]
+        )
+        self.assertEqual(
+            Or(
+                And(Eq("id", "a"), Eq("version", 1)),
+                And(Eq("id", "b"), Eq("version", 2)),
+            ),
+            store.match,
+        )
+
+    def test_unchanged_files_are_skipped_before_processing_when_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "document.txt"
+            path.write_text("first", encoding="utf-8")
+            store = RecordingStore()
+            processor = RecordingProcessor()
+            pipeline = build_pipeline(store, processor_registry(txt=processor))
+            source = FolderSource(path=root)
+
+            first = pipeline.ingest([source], skip_unchanged=True)
+            second = pipeline.ingest([source], skip_unchanged=True)
+            path.write_text("second", encoding="utf-8")
+            third = pipeline.ingest([source], skip_unchanged=True)
+
+        self.assertEqual(1, first.indexed_count)
+        self.assertEqual(0, second.processed_count)
+        self.assertEqual(
+            (IngestionSkip(path=str(path), reason="unchanged"),), second.skipped
+        )
+        self.assertEqual(1, third.indexed_count)
+        self.assertEqual(2, len(processor.calls))
+        self.assertEqual(
+            ["first", "second"], [doc.page_content for doc in store.documents]
+        )
+        self.assertEqual(
+            And(
+                Eq("source", str(path)),
+                Eq("content_hash", store.documents[0].metadata["content_hash"]),
+            ),
+            store.lookups[0],
+        )
+
+    def test_changed_chunk_settings_reprocess_an_unchanged_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "document.txt").write_text("content", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            pipeline.ingest([FolderSource(path=root)], skip_unchanged=True)
+            result = pipeline.ingest(
+                [FolderSource(path=root, chunk_size=500, chunk_overlap=50)],
+                skip_unchanged=True,
+            )
+
+        self.assertEqual(1, result.indexed_count)
+        self.assertNotEqual(
+            store.documents[0].metadata["content_hash"],
+            store.documents[1].metadata["content_hash"],
+        )
+
+    def test_files_are_reprocessed_by_default_without_store_lookups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "document.txt").write_text("content", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            pipeline.ingest([FolderSource(path=root)])
+            result = pipeline.ingest([FolderSource(path=root)])
+
+        self.assertEqual(1, result.indexed_count)
+        self.assertEqual(2, len(store.documents))
+        self.assertEqual([], store.lookups)
+
+    def test_store_lookup_failures_are_reported_per_file(self):
+        class FailingLookupStore(RecordingStore):
+            def get_documents(self, *, match=None, limit):
+                raise RuntimeError("lookup unavailable")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "document.txt"
+            path.write_text("content", encoding="utf-8")
+            store = FailingLookupStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest([FolderSource(path=root)], skip_unchanged=True)
+
+        self.assertEqual(
+            (
+                IngestionFailure(
+                    path=str(path), stage="indexing", error="lookup unavailable"
+                ),
+            ),
+            result.failures,
+        )
+        self.assertEqual([], store.documents)
+
+    def test_a_replacement_identity_shared_by_two_files_is_reported(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                return {
+                    "chunks": [Document(Path(file_path).name, {"filename": "guide.md"})]
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.txt").touch()
+            (root / "b.txt").touch()
+            store = RecordingStore()
+            pipeline = build_pipeline(store, processor_registry(txt=Processor()))
+
+            result = pipeline.ingest([FolderSource(path=root)], replace_on=["filename"])
+
+        self.assertEqual(1, result.processed_count)
+        self.assertEqual(["a.txt"], [doc.page_content for doc in store.documents])
+        self.assertEqual(1, result.failed_count)
+        failure = result.failures[0]
+        self.assertEqual(
+            (str(root / "b.txt"), "processing"), (failure.path, failure.stage)
+        )
+        self.assertIn("filename", failure.error)
+        self.assertIn(str(root / "a.txt"), failure.error)
+
+    def test_one_file_may_reuse_its_own_replacement_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.txt").write_text("content", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest(
+                [FolderSource(path=root), FolderSource(path=root)],
+                replace_on=["source"],
+            )
+
+        self.assertEqual((), result.failures)
+        self.assertEqual(2, result.processed_count)
+
+    def test_without_a_complete_identity_the_file_is_appended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "document.txt"
+            path.write_text("updated", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest(
+                [FolderSource(path=directory)], replace_on=["source", "id"]
+            )
+
+        self.assertEqual((), result.failures)
+        self.assertEqual(1, result.indexed_count)
+        self.assertEqual(["updated"], [doc.page_content for doc in store.documents])
+        self.assertIsNone(store.match)
+
+    def test_invalid_replacement_keys_are_rejected_before_indexing(self):
+        store = RecordingStore()
+        pipeline = build_pipeline(store, processor_registry(txt=RecordingProcessor()))
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = FolderSource(path=directory)
+            for keys in ([], "", [" "]):
+                with (
+                    self.subTest(keys=keys),
+                    self.assertRaisesRegex((TypeError, ValueError), "replace_on"),
+                ):
+                    pipeline.ingest([source], replace_on=keys)
+        self.assertEqual([], store.calls)
+
+    def test_ingestion_rejects_an_append_only_store_even_without_replacement(self):
+        class AppendOnlyStore:
+            def similarity_search(self, question, k=5):
+                return []
+
+            def add_documents(self, documents):
+                raise AssertionError("an incomplete store must not be used")
+
+        with tempfile.TemporaryDirectory() as directory:
+            pipeline = build_pipeline(
+                AppendOnlyStore(), processor_registry(txt=RecordingProcessor())
+            )
+            with self.assertRaisesRegex(TypeError, "replace_documents"):
+                pipeline.ingest([FolderSource(path=directory)])
+
     def test_recursive_ingestion_is_deterministic_and_reports_skipped_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "knowledge"
@@ -292,6 +536,29 @@ class DirectoryIngestionTests(unittest.TestCase):
         document = store.documents[0]
         self.assertEqual(str(path), document.metadata["source"])
         self.assertEqual("['custom', '.txt']", document.metadata["tags"])
+        self.assertRegex(document.metadata["content_hash"], r"^[0-9a-f]{64}$")
+
+    def test_chunks_are_numbered_in_processor_order(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                return {
+                    "chunks": [
+                        Document("first", {"chunk_index": 99}),
+                        Document("second"),
+                        Document("third"),
+                    ]
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "document.txt").touch()
+            store = RecordingStore()
+            build_pipeline(store, processor_registry(txt=Processor())).ingest(
+                [FolderSource(path=directory)]
+            )
+
+        self.assertEqual(
+            [0, 1, 2], [doc.metadata["chunk_index"] for doc in store.documents]
+        )
 
     def test_same_orchestration_supports_distinct_store_implementations(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -24,13 +24,18 @@ def _make_chroma(search_type: str = "semantic") -> ChromaVectorStore:
             persist_directory="/tmp/test_chroma",
             search_type=search_type,
         )
+    # Tests populate the lexical index directly instead of rebuilding it
+    # from the mocked collection.
+    vs._bm25_stale = False
     return vs
 
 
 class TestBM25Index(unittest.TestCase):
     def test_add_and_search(self):
         index = BM25Index()
-        index.add_documents(["the quick brown fox", "lazy dog over fence"])
+        index.add_documents(
+            [Document("the quick brown fox"), Document("lazy dog over fence")]
+        )
         results = index.search("quick fox", k=2)
         self.assertIsInstance(results, list)
         self.assertEqual(len(results), 2)
@@ -48,15 +53,22 @@ class TestBM25Index(unittest.TestCase):
         from pathlib import Path
 
         index = BM25Index()
-        index.add_documents(["hello world", "foo bar"])
+        documents = [
+            Document("hello world", {"source": "guide.md"}),
+            Document("foo bar"),
+        ]
+        index.add_documents(documents)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "bm25.json"
             index.save(path)
             index2 = BM25Index()
             index2.load(path)
-            self.assertEqual(index2.corpus, ["hello world", "foo bar"])
+            self.assertEqual(index2.documents, documents)
             results = index2.search("hello", k=1)
             self.assertEqual(len(results), 1)
+            path.write_text('["old chunk"]', encoding="utf-8")
+            index2.load(path)
+            self.assertEqual([Document("old chunk")], index2.documents)
 
 
 class TestRRFFusion(unittest.TestCase):
@@ -86,7 +98,9 @@ class TestRRFFusion(unittest.TestCase):
 class TestBM25SearchMode(unittest.TestCase):
     def test_bm25_mode_returns_documents(self):
         vs = _make_chroma("bm25")
-        vs._bm25.add_documents(["cat sat on the mat", "dog ran in the park"])
+        vs._bm25.add_documents(
+            [Document("cat sat on the mat"), Document("dog ran in the park")]
+        )
         results = vs.similarity_search("cat mat", k=2)
         self.assertIsInstance(results, list)
         self.assertGreater(len(results), 0)
@@ -94,7 +108,7 @@ class TestBM25SearchMode(unittest.TestCase):
 
     def test_bm25_mode_does_not_call_chroma(self):
         vs = _make_chroma("bm25")
-        vs._bm25.add_documents(["some text here"])
+        vs._bm25.add_documents([Document("some text here")])
         vs._query_collection = MagicMock()
         vs.similarity_search("some text", k=1)
         vs._query_collection.assert_not_called()
@@ -110,9 +124,24 @@ class TestBM25SearchMode(unittest.TestCase):
 
 
 class TestHybridSearchMode(unittest.TestCase):
+    def test_hybrid_preserves_sources_for_distinct_chunks_with_a_shared_prefix(self):
+        vs = _make_chroma("hybrid")
+        prefix = "A repeated heading. " * 8
+        semantic = Document(prefix + " vector match", {"source": "vector.md"})
+        lexical = Document(prefix + " lexical match", {"source": "lexical.md"})
+        vs._query_collection = MagicMock(return_value=[semantic])
+        vs._save_bm25 = MagicMock()
+        vs._update_bm25([semantic, lexical])
+
+        results = vs.similarity_search("lexical", k=2)
+
+        self.assertCountEqual([semantic, lexical], results)
+
     def test_hybrid_calls_both_semantic_and_bm25(self):
         vs = _make_chroma("hybrid")
-        vs._bm25.add_documents(["cat sat on the mat", "dog ran in the park"])
+        vs._bm25.add_documents(
+            [Document("cat sat on the mat"), Document("dog ran in the park")]
+        )
 
         semantic_docs = [Document(page_content="cat sat on the mat")]
         vs._query_collection = MagicMock(return_value=semantic_docs)
@@ -124,14 +153,16 @@ class TestHybridSearchMode(unittest.TestCase):
 
     def test_hybrid_result_is_deduplicated(self):
         vs = _make_chroma("hybrid")
-        vs._bm25.add_documents(["shared document content here"])
 
-        shared_doc = Document(page_content="shared document content here")
+        shared_doc = Document("shared document content here", {"source": "guide.md"})
+        same_text_other_source = Document(
+            shared_doc.page_content, {"source": "other.md"}
+        )
+        vs._bm25.add_documents([shared_doc, same_text_other_source])
         vs._query_collection = MagicMock(return_value=[shared_doc])
 
         results = vs.similarity_search("shared", k=5)
-        contents = [d.page_content for d in results]
-        self.assertEqual(len(contents), len(set(contents)))
+        self.assertEqual([shared_doc, same_text_other_source], results)
 
     def test_hybrid_rejects_scope_instead_of_merging_unfiltered_bm25_results(self):
         vs = _make_chroma("hybrid")

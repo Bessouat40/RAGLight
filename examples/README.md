@@ -1,8 +1,25 @@
 # RAGLight v4 examples
 
 These small programs use only the documented RAGLight v4 APIs. Run every
-command from the repository root. Provider examples make real calls; the two
-examples under `extending/` and the custom-agent example are fully offline.
+command from the repository root. The examples under `extending/`, the
+custom-agent example, and the metadata-filtering example run offline.
+
+## Filter retrieval by metadata
+
+```bash
+uv run --extra chroma python examples/scoped_retrieval.py
+```
+
+This example runs classic and agentic RAG against the same temporary Chroma
+store. All three documents are equally relevant to the query, but only
+`acme-deploy.md` matches both `workspace_id="acme"` and
+`type="documentation"`. No model server or credentials are needed.
+
+The application passes `retrieval_filter` to `generate()`. The agent supplies
+only the query and optional `top_k`; the pipeline applies the application's
+scope to the built-in `retrieve` tool. In a multi-tenant app, derive that scope
+from the authenticated caller's access rights. Chroma and Qdrant support
+metadata filters in semantic mode, not in BM25 or hybrid mode.
 
 ## Classic RAG
 
@@ -116,6 +133,7 @@ uv run python examples/extending/registry_configuration.py
 
 | Example | External requirement |
 | --- | --- |
+| `scoped_retrieval.py` | `chroma` extra; no external service |
 | `classic/local_ollama.py` | Running Ollama and pulled models |
 | `classic/openai_models.py` | Network access and `OPENAI_API_KEY` |
 | `classic/openai_compatible_endpoint.py` | Compatible chat and embedding server |

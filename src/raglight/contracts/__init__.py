@@ -63,11 +63,34 @@ class VectorStore(Protocol):
 
 
 @runtime_checkable
-class IngestionVectorStore(VectorStore, Protocol):
-    """Retrieve documents and persist processed document chunks."""
+class BrowsableVectorStore(VectorStore, Protocol):
+    """Retrieve documents by similarity, or list them by metadata."""
+
+    def get_documents(
+        self, *, match: RetrievalFilter | None = None, limit: int
+    ) -> list[Document]:
+        """Return at most ``limit`` stored chunks matching ``match``.
+
+        ``None`` matches every chunk. ``match`` has the same semantics as the
+        ``retrieval_filter`` of ``similarity_search``. Order is not guaranteed.
+        """
+
+        ...
+
+
+@runtime_checkable
+class IngestionVectorStore(BrowsableVectorStore, Protocol):
+    """List, retrieve, add, and replace processed document chunks."""
 
     def add_documents(self, documents: list[Document]) -> None:
         """Persist document chunks for subsequent retrieval."""
+
+        ...
+
+    def replace_documents(
+        self, documents: list[Document], *, match: RetrievalFilter
+    ) -> None:
+        """Insert all new chunks, then remove only pre-existing chunks matching ``match``."""
 
         ...
 
@@ -132,6 +155,7 @@ class Tracer(Protocol):
 
 
 __all__ = [
+    "BrowsableVectorStore",
     "DocumentProcessor",
     "EmbeddingModel",
     "IngestionVectorStore",

@@ -239,5 +239,103 @@ class ConversationSessionTests(unittest.TestCase):
             )
 
 
+class HistoryWindowTests(unittest.TestCase):
+    def run_turns(self, session, count, *, stream=False):
+        for number in range(count):
+            if stream:
+                list(session.stream(f"q{number}"))
+            else:
+                session.generate(f"q{number}")
+
+    def test_only_recent_turns_are_sent_while_the_full_history_is_kept(self):
+        pipeline = RecordingPipeline()
+        session = ConversationSession(pipeline, max_history_turns=2)
+
+        self.run_turns(session, 4)
+
+        sent = pipeline.generate_calls[-1][1]
+        self.assertEqual(
+            ["q1", "answer:q1", "q2", "answer:q2"],
+            [message["content"] for message in sent],
+        )
+        self.assertEqual(8, len(session.history))
+
+    def test_streaming_uses_the_same_window(self):
+        pipeline = RecordingPipeline()
+        session = ConversationSession(pipeline, max_history_turns=1)
+
+        self.run_turns(session, 3, stream=True)
+
+        self.assertEqual(
+            ["q1", "answer:q1"],
+            [message["content"] for message in pipeline.stream_calls[-1][1]],
+        )
+
+    def test_default_window_is_ten_turns_and_none_disables_it(self):
+        for limit, expected in ((10, 20), (None, 24)):
+            with self.subTest(limit=limit):
+                pipeline = RecordingPipeline()
+                options = {} if limit == 10 else {"max_history_turns": None}
+                session = ConversationSession(pipeline, **options)
+
+                self.run_turns(session, 13)
+
+                self.assertEqual(expected, len(pipeline.generate_calls[-1][1]))
+
+    def test_initial_history_is_windowed_too(self):
+        pipeline = RecordingPipeline()
+        history = [{"role": "user", "content": f"m{number}"} for number in range(5)]
+        session = ConversationSession(pipeline, history=history, max_history_turns=1)
+
+        session.generate("next")
+
+        self.assertEqual(
+            ["m3", "m4"],
+            [message["content"] for message in pipeline.generate_calls[0][1]],
+        )
+
+    def test_window_size_is_validated(self):
+        for invalid in (0, -1, True, "3"):
+            with (
+                self.subTest(limit=invalid),
+                self.assertRaisesRegex(ValueError, "max_history_turns"),
+            ):
+                ConversationSession(RecordingPipeline(), max_history_turns=invalid)
+
+    def test_pipeline_sessions_accept_a_window(self):
+        from raglight import RAGPipeline
+
+        class LLM:
+            def __init__(self):
+                self.histories = []
+
+            def generate(self, input):
+                self.histories.append(list(input["history"]))
+                return "answer"
+
+            def generate_streaming(self, input):
+                yield self.generate(input)
+
+        class Embeddings:
+            def embed_documents(self, texts):
+                return [[1.0] for _ in texts]
+
+            def embed_query(self, text):
+                return [1.0]
+
+        class Store:
+            def similarity_search(self, question, k=5, *, retrieval_filter=None):
+                return []
+
+        llm = LLM()
+        session = RAGPipeline(
+            llm=llm, embeddings=Embeddings(), vector_store=Store()
+        ).create_session(max_history_turns=1)
+        self.run_turns(session, 3)
+
+        self.assertEqual(2, len(llm.histories[-1]))
+        self.assertEqual(6, len(session.history))
+
+
 if __name__ == "__main__":
     unittest.main()

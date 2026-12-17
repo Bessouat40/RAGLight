@@ -51,6 +51,7 @@ import them.
   session; it is never pipeline or global state.
 - a requested retrieval scope reaches every built-in retrieval operation or
   fails closed; it is never silently replaced by an unrestricted search.
+  Agent tool arguments can only narrow that scope, never widen it.
 
 These rules are executable in `scripts/check_architecture.py` and
 `tests/architecture/`.
@@ -84,6 +85,10 @@ processors by extension through an injected registry, and persists chunks
 through `IngestionVectorStore`. It never imports a processor or storage SDK.
 Concrete vector stores do not traverse directories, and failed files are
 reported without hiding successful work.
+For opt-in replacement, the pipeline builds a metadata match from the
+incoming chunks with complete identities and passes it through
+`IngestionVectorStore`. The adapter owns write ordering and keeps its search
+indexes consistent with the new set.
 
 `raglight.agentic.AgenticPipeline` owns a separate bounded loop:
 
@@ -96,7 +101,9 @@ question -> decide -> optional tool -> observe -> decide -> final RAGResponse
 The runtime always registers retrieval as an agent tool. Custom tools and a
 custom structural `Agent` may be injected directly. The default agent uses the
 injected LLM as a JSON decision planner. Tool failures become structured
-observations and failed execution events so a later decision can recover. An
+observations and failed execution events so a later decision can recover.
+Invalid built-in planner decisions also consume budget and provide feedback.
+The built-in planner reserves the last decision for an answer, not a tool. An
 unfinished loop raises a typed error after its explicit step budget.
 
 Agentic and classic pipelines share only contracts and domain models. Neither

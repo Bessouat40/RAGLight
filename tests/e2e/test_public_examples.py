@@ -35,6 +35,13 @@ class PublicExampleWorkflowTests(unittest.TestCase):
         self.assertIn("The custom agent used this context", output)
         self.assertIn("custom-agent-example", output)
 
+    def test_scoped_retrieval_example_filters_both_pipelines(self) -> None:
+        output = self.run_example("scoped_retrieval.py")
+        self.assertIn("Classic sources: ['acme-deploy.md']", output)
+        self.assertIn("Agentic sources: ['acme-deploy.md']", output)
+        self.assertNotIn("other-deploy.md", output)
+        self.assertNotIn("acme-roadmap.md", output)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,19 @@ cannot apply a requested filter before top-k selection, it must raise an
 actionable error instead of ignoring the scope or filtering results afterward.
 Shared integration tests must prove parity with another built-in store and use
 documents whose relevance would expose an accidental unrestricted query.
+In `IngestionVectorStore.replace_documents`, use the supplied match to
+identify old chunks before inserting the new ones. Remove only those old
+chunks, not the new chunks that share the same metadata, and insert all
+incoming chunks even when they do not have a replacement identity. Keep
+secondary search indexes in sync, or invalidate them and rebuild on next use
+rather than rescanning the collection on every call. Do not remove old chunks
+if the new write fails.
+In `BrowsableVectorStore.get_documents`, apply `match` exactly as
+`similarity_search` applies `retrieval_filter`, treat `None` as every chunk,
+return `[]` for `MatchNone`, and return at most `limit` chunks with their
+metadata. Reject a `limit` below one. Agents rely on it to list documents and
+read them in `chunk_index` order, so it must not return a partial chunk set
+for a matching document when the limit is not reached.
 
 ## Pull request checklist
 

@@ -1,12 +1,17 @@
 from __future__ import annotations
 import logging
 import uuid
-from typing import List, Optional, Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, List, Optional, Any
 from typing_extensions import override
 
 from ...contracts import EmbeddingModel
-from ...models import And, Document, Eq, In, Or, RetrievalFilter
-from ._base import VectorStoreAdapter
+from ...models import And, Document, Eq, In, MatchNone, Or, RetrievalFilter
+from ...models.retrieval_filter import normalize_retrieval_filter
+from ._base import VectorStoreAdapter, matches_replacement
+
+if TYPE_CHECKING:
+    from qdrant_client.models import Filter, Record
 
 
 class QdrantVectorStore(VectorStoreAdapter):
@@ -61,26 +66,14 @@ class QdrantVectorStore(VectorStoreAdapter):
         self._ensure_collection(self.collection_name)
         self._ensure_collection(self._classes_collection_name)
 
-        bm25_path = self._bm25_path()
-        if bm25_path and bm25_path.exists():
-            self._bm25.load(bm25_path)
-        elif search_type in ("bm25", "hybrid"):
-            self._rebuild_bm25_from_qdrant()
+        self._load_or_defer_bm25()
 
-    def _rebuild_bm25_from_qdrant(self) -> None:
-        try:
-            records, _ = self.client.scroll(
-                collection_name=self.collection_name, limit=10_000, with_payload=True
-            )
-            texts = [
-                r.payload.get("page_content", "")
-                for r in records
-                if r.payload and r.payload.get("page_content")
-            ]
-            if texts:
-                self._bm25.add_documents(texts)
-        except Exception as e:
-            logging.warning(f"Could not rebuild BM25 from Qdrant: {e}")
+    def _read_bm25_documents(self) -> List[Document]:
+        return [
+            self._document_from_payload(record.payload)
+            for record in self._scroll()
+            if record.payload and "page_content" in record.payload
+        ]
 
     def _ensure_collection(self, name: str) -> None:
         from qdrant_client.models import Distance, VectorParams
@@ -110,9 +103,9 @@ class QdrantVectorStore(VectorStoreAdapter):
                     **(doc.metadata if isinstance(doc.metadata, dict) else {}),
                 },
             )
-            for text, vector, doc in zip(texts, vectors, documents)
+            for text, vector, doc in zip(texts, vectors, documents, strict=True)
         ]
-        self.client.upsert(collection_name=collection_name, points=points)
+        self.client.upsert(collection_name=collection_name, points=points, wait=True)
 
     @override
     def _semantic_search(
@@ -132,12 +125,12 @@ class QdrantVectorStore(VectorStoreAdapter):
             query_filter=_to_qdrant_filter(retrieval_filter),
         ).points
 
-        docs = []
-        for hit in results:
-            payload = hit.payload or {}
-            page_content = payload.pop("page_content", "")
-            docs.append(Document(page_content=page_content, metadata=payload))
-        return docs
+        return [self._document_from_payload(hit.payload) for hit in results]
+
+    @staticmethod
+    def _document_from_payload(payload: dict | None) -> Document:
+        metadata = dict(payload or {})
+        return Document(metadata.pop("page_content", ""), metadata)
 
     @override
     def add_documents(self, documents: List[Document]) -> None:
@@ -149,6 +142,67 @@ class QdrantVectorStore(VectorStoreAdapter):
         self._add_to_collection(self.collection_name, documents)
         self._update_bm25(documents)
         logging.info("✅ Documents successfully added.")
+
+    def replace_documents(
+        self, documents: List[Document], *, match: RetrievalFilter
+    ) -> None:
+        if not documents:
+            return
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            self.add_documents(documents)
+            return
+
+        previous_ids = [
+            record.id
+            for record in self._scroll(_to_qdrant_filter(match, literal_fields=True))
+            if matches_replacement(record.payload or {}, match)
+        ]
+        if not previous_ids:
+            self.add_documents(documents)
+            return
+
+        self._add_to_collection(self.collection_name, documents)
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=previous_ids,
+            wait=True,
+        )
+        self._invalidate_bm25()
+
+    def get_documents(
+        self, *, match: RetrievalFilter | None = None, limit: int
+    ) -> List[Document]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        if match is not None:
+            match = normalize_retrieval_filter(match)
+            if isinstance(match, MatchNone):
+                return []
+        documents: List[Document] = []
+        for record in self._scroll(_to_qdrant_filter(match), page_size=limit):
+            if record.payload and "page_content" in record.payload:
+                documents.append(self._document_from_payload(record.payload))
+                if len(documents) == limit:
+                    break
+        return documents
+
+    def _scroll(
+        self, match: Filter | None = None, *, page_size: int = 1000
+    ) -> Iterator[Record]:
+        offset = None
+        while True:
+            records, offset = self.client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=match,
+                offset=offset,
+                limit=min(page_size, 1000),
+                with_payload=True,
+                with_vectors=False,
+            )
+            yield from records
+            if offset is None:
+                return
 
     @override
     def add_class_documents(self, documents: List[Document]) -> None:
@@ -184,23 +238,23 @@ class QdrantVectorStore(VectorStoreAdapter):
             return []
 
 
-def _to_qdrant_filter(retrieval_filter: RetrievalFilter | None) -> Any:
+def _to_qdrant_filter(
+    retrieval_filter: RetrievalFilter | None, *, literal_fields: bool = False
+) -> Any:
     if retrieval_filter is None:
         return None
     from qdrant_client.models import Filter
 
-    if isinstance(retrieval_filter, And):
-        return Filter(
-            must=[_to_qdrant_condition(child) for child in retrieval_filter.filters]
-        )
-    if isinstance(retrieval_filter, Or):
-        return Filter(
-            should=[_to_qdrant_condition(child) for child in retrieval_filter.filters]
-        )
-    return Filter(must=[_to_qdrant_condition(retrieval_filter)])
+    if isinstance(retrieval_filter, (And, Or)):
+        return _to_qdrant_condition(retrieval_filter, literal_fields=literal_fields)
+    return Filter(
+        must=[_to_qdrant_condition(retrieval_filter, literal_fields=literal_fields)]
+    )
 
 
-def _to_qdrant_condition(retrieval_filter: RetrievalFilter) -> Any:
+def _to_qdrant_condition(
+    retrieval_filter: RetrievalFilter, *, literal_fields: bool = False
+) -> Any:
     from qdrant_client.models import (
         FieldCondition,
         Filter,
@@ -209,17 +263,26 @@ def _to_qdrant_condition(retrieval_filter: RetrievalFilter) -> Any:
         Range,
     )
 
+    if isinstance(retrieval_filter, (Eq, In)):
+        field = retrieval_filter.field
+        if literal_fields:
+            if '"' in field or field == "page_content":
+                raise ValueError(
+                    f"unsupported Qdrant replacement metadata field {field!r}"
+                )
+            field = f'"{field}"'
+
     if isinstance(retrieval_filter, Eq):
         if isinstance(retrieval_filter.value, float):
             return FieldCondition(
-                key=retrieval_filter.field,
+                key=field,
                 range=Range(
                     gte=retrieval_filter.value,
                     lte=retrieval_filter.value,
                 ),
             )
         return FieldCondition(
-            key=retrieval_filter.field,
+            key=field,
             match=MatchValue(value=retrieval_filter.value),
         )
     if isinstance(retrieval_filter, In):
@@ -230,20 +293,28 @@ def _to_qdrant_condition(retrieval_filter: RetrievalFilter) -> Any:
         if not match_any_supported:
             return Filter(
                 should=[
-                    _to_qdrant_condition(Eq(retrieval_filter.field, value))
+                    _to_qdrant_condition(
+                        Eq(retrieval_filter.field, value), literal_fields=literal_fields
+                    )
                     for value in values
                 ]
             )
         return FieldCondition(
-            key=retrieval_filter.field,
+            key=field,
             match=MatchAny(any=list(values)),
         )
     if isinstance(retrieval_filter, And):
         return Filter(
-            must=[_to_qdrant_condition(child) for child in retrieval_filter.filters]
+            must=[
+                _to_qdrant_condition(child, literal_fields=literal_fields)
+                for child in retrieval_filter.filters
+            ]
         )
     if isinstance(retrieval_filter, Or):
         return Filter(
-            should=[_to_qdrant_condition(child) for child in retrieval_filter.filters]
+            should=[
+                _to_qdrant_condition(child, literal_fields=literal_fields)
+                for child in retrieval_filter.filters
+            ]
         )
     raise ValueError("MatchNone must be handled before Qdrant filter translation")

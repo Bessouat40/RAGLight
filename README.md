@@ -91,9 +91,6 @@ class MyVectorStore:
             raise NotImplementedError("this store does not support filtering")
         return [Document(page_content="RAGLight uses dependency injection.")][:k]
 
-    def add_documents(self, documents: list[Document]) -> None:
-        pass
-
 
 pipeline = RAGPipeline(
     llm=MyLLM(),
@@ -198,13 +195,21 @@ response = pipeline.generate("Use the knowledge base and weather tool to answer"
 ```
 
 The built-in `retrieve` tool uses the injected vector store and optional
-reranker. The default planner asks the injected LLM for strict JSON decisions.
+reranker, and accepts a metadata `filter` to search one document or version.
+With Chroma or Qdrant, the agent also gets `describe_knowledge_base`, to see
+which documents and metadata fields exist, and `read_document`, to read the
+chunks around a promising result. Each chunk keeps one `[n]` citation number
+for the whole run: the answer cites `[n]`, `response.sources[n - 1]` is that
+chunk, and `response.metadata["cited_sources"]` lists the numbers the answer
+cites. `max_steps` defaults to 6. The default planner asks the injected LLM for strict JSON decisions.
 Pass `agent=my_agent` to replace it with any object implementing the structural
 `Agent.decide(context)` contract; no inheritance or framework adapter is
 required. Tool failures become observations that the agent can recover from,
 while an unfinished loop raises `AgentStepLimitError` at the configured budget.
 
-Use `pipeline.create_session(...)` for isolated agentic history. Async tools are
+Use `pipeline.create_session(...)` for isolated agentic history; sessions send
+only the last `max_history_turns` turns (10 by default) to the LLM, and the
+planner keeps its working memory within `max_context_chars` (24,000 by default). Async tools are
 supported through `await pipeline.agenerate(...)`. MCP is an optional adapter:
 
 ```bash
@@ -245,6 +250,12 @@ and one failed file does not discard successful files. Use
 [`examples/classic/directory_ingestion.py`](examples/classic/directory_ingestion.py)
 for a local Ollama and Chroma example.
 
+To reindex without retaining old chunks at the same path, pass
+`replace_on=["source"]`. Add `skip_unchanged=True` to skip files that have not
+changed since they were last indexed. For a composite identity, use the names
+of metadata fields supplied by your processor; see the
+[ingestion API](docs/public-api.md#directory-ingestion).
+
 ## Built-in integrations
 
 Import integrations explicitly so importing `raglight` never loads an optional
@@ -261,7 +272,7 @@ vector_store = ChromaVectorStore(
     embeddings_model=embeddings,
     persist_directory="./raglight-db",
 )
-llm = OllamaLLM(model_name="llama3.1:8b")
+llm = OllamaLLM(model_name="llama3.1:8b", options={"num_ctx": 16384})
 
 pipeline = RAGPipeline(
     llm=llm,
@@ -270,6 +281,12 @@ pipeline = RAGPipeline(
     document_processors=default_registries.document_processors,
 )
 ```
+
+Ollama's default context window is small, and Ollama silently drops the start
+of a prompt that does not fit, where the question and instructions are. Set
+`options={"num_ctx": ...}` on `OllamaLLM` to a size that fits your sessions'
+`max_history_turns` and the agent's `max_context_chars` (about 4 characters
+per token).
 
 Provider modules and public classes:
 

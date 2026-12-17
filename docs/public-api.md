@@ -96,6 +96,16 @@ Multiple sessions can safely reuse one pipeline without sharing messages. A
 session copies initial history, and its `history` property returns detached
 snapshots so callers cannot mutate committed state indirectly.
 
+To keep prompts within the LLM's context window, a session sends only its
+last `max_history_turns` turns (10 by default; one turn is a question and its
+answer) to the pipeline. `history` still returns every committed message.
+Pass `max_history_turns=None` to send everything, or a smaller value for
+small local models:
+
+```python
+session = pipeline.create_session(session_id="user-123", max_history_turns=5)
+```
+
 `generate()` commits the user and assistant messages only after the pipeline
 returns successfully. `stream()` commits the concatenated assistant answer only
 after the stream is fully consumed. If generation fails, streaming fails, or a
@@ -150,6 +160,85 @@ default_registries.document_processors.register(
 )
 ```
 
+By default, `ingest(..., replace_on=None)` appends chunks, so reingesting the
+same file can create duplicates. To replace all previously indexed chunks for
+the same file path, use the `source` metadata that ingestion adds to every
+chunk:
+
+```python
+result = pipeline.ingest([FolderSource(path="./knowledge")], replace_on=["source"])
+```
+
+For a custom identity such as `replace_on=["id", "filename"]`, populate
+`Document.metadata` in your document processor, for example
+`{"id": "doc-42", "filename": "guide.md"}` on each chunk of that document.
+RAGLight does not generate an `id` or `filename` metadata field. Use the same
+values and types on every reingestion, including the same path spelling for
+`source`. All specified fields must match on a stored chunk for it to be
+removed. Other chunks are kept, including those that match only some fields.
+
+`replace_on` must be a non-empty sequence of field names. An incoming chunk
+missing any of those fields is still indexed, but does not select old chunks
+for replacement. Complete identities must contain finite scalar values;
+invalid values report a processing failure before that file is written. A
+file with no new chunks does not delete anything.
+
+> **Warning:** Choose `replace_on` fields whose combined values identify a
+> single file in the collection. Chunks of the same file can share that
+> identity, but different files must use different values. Within one
+> `ingest()` call, a file whose identity was already used by another file is
+> reported as a `processing` failure and not written, so the earlier file's
+> chunks are kept. Collisions across separate calls, or with a file skipped as
+> unchanged, are not detected: the later file removes the earlier one's chunks.
+
+For example, `replace_on=["id", "type"]` lets an incoming chunk with
+`{"id": "tender-42", "type": "financial"}` replace older finance chunks for
+that tender, without removing its `answer` chunks. If you also reingest a
+matching `answer` identity, it will be replaced too. For framework docs,
+`["framework", "version", "filename"]` replaces one file in the same version
+while keeping other files and versions.
+
+Replacement is supported by Chroma and Qdrant. For each file, they find the
+IDs of matching old chunks, write all new chunks, then delete only the IDs
+found before the write. This keeps the old chunks if indexing the new ones
+fails and prevents chunks within one file from deleting each other. After a
+deletion, both stores drop their BM25 index and its saved file; the next BM25
+or hybrid search rebuilds it once from the store, so reingesting many files
+does not rescan the collection per file. A store opened without a saved
+index also rebuilds it on its first lexical search.
+New and rebuilt lexical indexes retain document metadata. Hybrid search
+merges identical chunks without merging different sources that happen to
+share the same text. Existing text-only BM25 indexes remain readable, but
+entries retain no metadata until rebuilt from the vector store.
+Use identities shared by the chunks of a file, such as a file name or document
+ID, rather than one unique per chunk: every distinct identity in a file is
+added to the replacement filter, and stores limit filter size.
+Replacement is not transactional: a failure after writing can leave duplicates. Serialize writes to the same collection if
+you rely on replacement semantics. Qdrant reserves `page_content` for stored
+text and does not support double quotes in replacement field names.
+
+Every chunk also receives two more metadata fields, which override values
+supplied by the processor, like `source`. `chunk_index` is the chunk's 0-based
+position in the processor output; agents use it to read a document in order.
+`content_hash` is a SHA-256 of the file bytes and the source's `chunk_size`
+and `chunk_overlap`. Pass `skip_unchanged=True` to
+skip a file whose `source` and `content_hash` already exist in the store,
+before it is parsed or embedded:
+
+```python
+result = pipeline.ingest(
+    [FolderSource(path="./knowledge")],
+    replace_on=["source"],
+    skip_unchanged=True,
+)
+```
+
+Skipped files appear in `skipped` with reason `"unchanged"`. Changing the
+chunk settings reprocesses the file; changing the processor implementation
+does not, so pass `skip_unchanged=False` once after such a change. Combine it
+with `replace_on`: on its own, a changed file is appended next to its older
+version. A failed store lookup is reported as an `indexing` failure.
+
 `IngestionResult` reports `discovered_count`, successful `processed_count`,
 indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
@@ -157,7 +246,12 @@ safe error messages. Processing and indexing failures are isolated per file.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)` to the retrieval contract. `from_config(...)`
+`add_documents(documents)` and `replace_documents(documents, *, match)` to
+`BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
+limit)` lists at most `limit` stored chunks matching `match`, with the same
+filter semantics as `similarity_search` and no guaranteed order. A store
+missing any of these methods raises `TypeError` even when `replace_on` and
+`skip_unchanged` are omitted. `from_config(...)`
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
@@ -236,7 +330,8 @@ inherit from a RAGLight base class and need no registration.
 | `LLM` | `generate(input)`, `generate_streaming(input)` |
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
-| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)` |
+| `BrowsableVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `get_documents(*, match=None, limit)` |
+| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |
@@ -364,16 +459,66 @@ response = agentic.generate("Investigate and answer the question")
 ```
 
 `retrieve` is always registered and cannot be replaced by a custom tool. It
-accepts `query` and an optional `top_k`, searches the injected `VectorStore`,
-and applies the optional `Reranker`. `AgenticPipeline.generate()` and
-`agenerate()` accept `retrieval_filter`; the runtime binds that server-supplied
-scope to every invocation of the built-in retrieval tool, and the agent cannot
-override it through tool arguments. Tool source documents accumulate in the
-shared `RAGResponse.sources` value.
+accepts `query`, an optional `top_k`, and an optional `filter`, searches the
+injected `VectorStore`, and applies the optional `Reranker`. `filter` is an
+object of exact metadata values, such as `{"source": "/kb/guide.md"}` to
+search one document; a list value such as `{"version": [3, 4]}` matches any
+of its items. Each result shows its metadata, except `content_hash`.
+
+When the vector store implements `BrowsableVectorStore`, as Chroma and Qdrant
+do, two more built-in tools let the agent explore the knowledge base:
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `describe_knowledge_base` | none | Documents with chunk counts, and metadata fields with up to five example values. Scans at most 2,000 chunks and says when the result is incomplete. |
+| `read_document` | `source`, optional `start` (default 0) and `count` (default 5, at most 20) | Consecutive chunks of one document ordered by `chunk_index`, to read around a retrieved chunk or from the start. |
+
+These names are reserved when the tools are registered. `AgenticPipeline.generate()`
+and `agenerate()` accept `retrieval_filter`; the runtime combines that
+server-supplied scope with every built-in tool call, including the agent's
+`filter` and `source`, so the agent can narrow its view but never leave the
+scope.
+
+Each distinct chunk gets one citation number for the whole run, assigned when
+a tool first returns it. Built-in tools label results with that number, so
+`[2]` names the same chunk in every observation; sources from custom tools
+are numbered too and listed in `ToolObservation.citations`.
+`RAGResponse.sources` holds every distinct chunk in citation order, so
+`sources[n - 1]` is citation `[n]`. The default planner asks the final answer
+to cite `[n]`, and `response.metadata["cited_sources"]` lists the valid
+numbers the answer cites, in ascending order:
+
+```python
+response = agentic.generate("How are refunds approved?")
+cited = [response.sources[n - 1] for n in response.metadata["cited_sources"]]
+```
 
 The default `LLMPlannerAgent` sends the question, available tool schemas,
-history, and completed observations to the injected `LLM`. Each response must
-contain one JSON tool or final decision. A caller can instead inject a custom
+history, and a bounded working memory to the injected `LLM`. The working memory
+keeps what was done apart from what was found:
+
+- **Actions so far**: one line per step with the tool, its arguments, and its
+  outcome, such as `2. retrieve {"query": "refunds"} -> [3] [4] (1 already seen)`,
+  `no results`, or `failed: ...`. This log is never shortened.
+- **Evidence**: each cited chunk once, with its `[n]` number and metadata,
+  however many tools returned it.
+- **Other tool results**: output of tools without sources, such as
+  `describe_knowledge_base`; a repeated identical call keeps only its latest
+  result.
+
+Only evidence and other results count toward `max_context_chars` (24,000 by
+default, about 6,000 tokens). When it is exceeded, the oldest entries are
+shortened to a preview first; their citation numbers stay valid. Set it on
+`AgenticPipeline(..., max_context_chars=...)` or `LLMPlannerAgent`. The LLM
+input carries the same content as `input["memory"]` with `actions`,
+`evidence`, and `results`. `AgentContext.steps` still holds the complete
+observations for custom agents. Its prompt includes
+a short search strategy that mentions only the registered tools: describe the
+knowledge base first when its contents are unknown, split multi-part
+questions, rephrase or filter when results are weak, never repeat a tool call,
+read around a promising chunk, and stop once the evidence is sufficient. It
+also states how many steps remain. Each response must contain one JSON tool
+or final decision. A caller can instead inject a custom
 structural agent:
 
 ```python
@@ -399,14 +544,21 @@ No inheritance or agent framework is required. `Agent`, `AgentTool`,
 `AgentContext`, `AgentDecision`, `AgentStep`, `ToolObservation`, `ToolResult`,
 and `ToolSpec` are public from `raglight.agentic`.
 
-Every decision consumes one of `max_steps`. Tool failures are returned to the
-next decision as `ToolObservation(is_error=True)` and recorded as failed
+Every decision attempt consumes one of `max_steps`, which defaults to 6: enough
+to describe, search, read, and answer. The built-in planner gets
+feedback when it returns an invalid decision, and its last step accepts only a
+final answer. Set `max_steps` to at least two to allow both retrieval and a
+final answer. Custom agents retain control of their decisions. Tool failures
+are returned to the next decision as `ToolObservation(is_error=True)` and recorded as failed
 `ExecutionEvent` values. If the agent does not return a final answer in time,
-`AgentStepLimitError` includes the trace identifier and completed events.
+`AgentStepLimitError` includes the trace identifier and recorded events.
 
 `generate()` is the synchronous entry point. Agents and tools may also return
 awaitables; use `await agenerate(...)` from an async application. Calling
 `generate()` inside an active event loop raises an actionable error.
+`agenerate()` runs built-in synchronous planning and retrieval in worker
+threads; injected LLMs, vector stores, and rerankers must support that usage.
+Custom agents and tools should use non-blocking awaitables when they do I/O.
 
 Agentic conversation state is explicit and isolated:
 
@@ -417,7 +569,8 @@ history = session.history
 ```
 
 Failed turns are not committed. Sessions sharing one configured pipeline never
-share history or a global session lock.
+share history or a global session lock. Agentic sessions accept the same
+`max_history_turns` window as classic sessions.
 
 ### MCP tools
 

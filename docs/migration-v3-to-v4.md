@@ -152,7 +152,14 @@ agent = AgenticPipeline(
 does not inherit from `RAGPipeline`. Retrieval is a built-in agent tool;
 optional reranking runs inside that tool. Custom tools implement `AgentTool`,
 and callers can replace the default LLM planner by injecting any structural
-`Agent` implementation. Agent decisions are bounded by `max_steps`.
+`Agent` implementation. Agent decisions are bounded by `max_steps`, which
+defaults to 6. The default planner keeps its working memory within
+`max_context_chars` (24,000 by default). Classic and agentic sessions send
+only their last `max_history_turns` turns (10 by default) to the LLM; pass
+`max_history_turns=None` to keep sending the full history.
+With the default planner, budget at least two steps for a tool call followed by
+a final answer. Invalid decisions also consume steps, and a tool cannot run on
+the last step.
 
 Use `agent.create_session(...)` instead of storing history on a shared agentic
 pipeline. Use `await agent.agenerate(...)` for asynchronous tools and install
@@ -273,6 +280,14 @@ vector-store implementation. The result explicitly reports processed,
 indexed, skipped, and failed files; adapter-level `ingest(...)` and
 `custom_processors` constructor arguments were removed. Register a custom
 processor under its file extension in the injected processor registry.
+Existing `ingest(...)` calls still append. To replace the old chunks when
+reindexing the same path, pass `replace_on=["source"]`. For a custom identity,
+populate those fields in `Document.metadata` and pass their names instead.
+To skip files whose content and chunk settings are unchanged, also pass
+`skip_unchanged=True`. Custom stores used for ingestion must implement
+`get_documents` from `BrowsableVectorStore`, plus `add_documents` and
+`replace_documents` on `IngestionVectorStore`. Retrieval-only stores are
+unchanged; with them, agents only get the `retrieve` tool.
 
 ## Compatibility
 

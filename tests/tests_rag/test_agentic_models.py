@@ -115,6 +115,8 @@ class AgenticModelTests(unittest.TestCase):
             ("not json", "valid JSON"),
             ('{"type":"unknown"}', "unsupported agent decision"),
             ('{"type":"tool","tool_name":"search","arguments":[]}', "arguments"),
+            ('{"type":"tool","tool_name":42}', "tool_name"),
+            ('{"type":"final","answer":null}', "answer"),
         ):
             with self.subTest(response=response):
                 planner = LLMPlannerAgent(SequencedLLM(response))

@@ -60,6 +60,18 @@ class InMemoryIngestionStore:
     def similarity_search(self, question, k=5):
         return self.documents[:k]
 
+    def get_documents(self, *, match=None, limit):
+        return []
+
+    def replace_documents(self, documents, *, match):
+        assert isinstance(match, Eq)
+        self.documents[:] = [
+            document
+            for document in self.documents
+            if document.metadata.get(match.field) != match.value
+        ]
+        self.add_documents(documents)
+
 
 class FakeLLM:
     def __init__(self):
@@ -210,6 +222,29 @@ class PublicRAGWorkflowTests(unittest.TestCase):
         self.assertEqual(1, ingestion.indexed_count)
         self.assertEqual("RAGLight is modular.", response.answer)
         self.assertIn("Directory ingestion reaches", llm.inputs[0]["question"])
+
+    def test_reingesting_by_source_uses_only_the_latest_text_for_generation(self):
+        from pathlib import Path
+        import tempfile
+
+        pipeline = RAGPipeline(
+            embeddings=FakeEmbeddings(),
+            vector_store=InMemoryIngestionStore(),
+            llm=FakeLLM(),
+            document_processors=default_registries.document_processors,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "knowledge.txt"
+            source = FolderSource(path=directory)
+            path.write_text("Old content.", encoding="utf-8")
+            pipeline.ingest([source])
+            path.write_text("Updated content.", encoding="utf-8")
+            pipeline.ingest([source], replace_on=["source"])
+            response = pipeline.generate("What is in the file?")
+
+        self.assertEqual(
+            ["Updated content."], [doc.page_content for doc in response.sources]
+        )
 
     def test_question_to_answer_workflow_uses_public_import(self):
         embeddings = FakeEmbeddings()

@@ -47,7 +47,7 @@ class IngestionSkip:
     """Explain why one discovered filesystem entry was not processed."""
 
     path: str
-    reason: Literal["unsupported_file_type", "symlink"]
+    reason: Literal["unsupported_file_type", "symlink", "unchanged"]
 
     def to_dict(self) -> dict[str, str]:
         """Return a transport-friendly representation."""

@@ -5,7 +5,7 @@ from typing import Any, List, Dict, Optional
 import logging
 
 from ...contracts import EmbeddingModel
-from ...models import Document, MatchNone, RetrievalFilter
+from ...models import And, Document, Eq, In, MatchNone, Or, RetrievalFilter
 from ...models.retrieval_filter import normalize_retrieval_filter
 from .bm25_index import BM25Index
 
@@ -32,6 +32,7 @@ class VectorStoreAdapter:
         self.search_type = search_type
         self.alpha = alpha
         self._bm25 = BM25Index()
+        self._bm25_stale = False
 
     # ------------------------------------------------------------------
     # BM25 / hybrid helpers (shared across all backends)
@@ -44,32 +45,69 @@ class VectorStoreAdapter:
         return Path(self.persist_directory) / f"bm25_{collection_name}.json"
 
     def _update_bm25(self, documents: List[Document]) -> None:
-        texts = [doc.page_content for doc in documents]
-        self._bm25.add_documents(texts)
+        if self._bm25_stale:
+            return
+        self._bm25.add_documents(documents)
+        self._save_bm25()
+
+    def _load_or_defer_bm25(self) -> None:
+        """Load the saved lexical index, or rebuild it from the store on first use."""
+
+        bm25_path = self._bm25_path()
+        if bm25_path and bm25_path.exists():
+            self._bm25.load(bm25_path)
+        else:
+            self._bm25_stale = True
+
+    def _invalidate_bm25(self) -> None:
+        """Drop the lexical index after a deletion; the next search rebuilds it."""
+
+        self._bm25 = BM25Index()
+        self._bm25_stale = True
+        bm25_path = self._bm25_path()
+        if bm25_path:
+            bm25_path.unlink(missing_ok=True)
+
+    def _read_bm25_documents(self) -> List[Document]:
+        raise NotImplementedError
+
+    def _reset_bm25(self, documents: List[Document]) -> None:
+        index = BM25Index()
+        index.add_documents(documents)
+        self._bm25 = index
+        self._save_bm25()
+
+    def _save_bm25(self) -> None:
         bm25_path = self._bm25_path()
         if bm25_path:
             self._bm25.save(bm25_path)
 
     def _bm25_search(self, question: str, k: int) -> List[Document]:
-        results = self._bm25.search(question, k)
-        docs = []
-        for idx, _score in results:
-            if idx < len(self._bm25.corpus):
-                docs.append(Document(page_content=self._bm25.corpus[idx]))
-        return docs
+        if self._bm25_stale:
+            self._reset_bm25(self._read_bm25_documents())
+            self._bm25_stale = False
+        return [
+            self._bm25.documents[idx] for idx, _score in self._bm25.search(question, k)
+        ]
 
     def _rrf(
         self, ranked_lists: List[List[Document]], k_rrf: int = 60
     ) -> List[Document]:
-        scores: Dict[str, float] = {}
-        doc_map: Dict[str, Document] = {}
+        scores: Dict[tuple[str, int], float] = {}
+        by_text: Dict[str, List[Document]] = {}
         for ranked in ranked_lists:
+            seen = set()
             for rank, doc in enumerate(ranked):
-                key = doc.page_content[:100]
+                variants = by_text.setdefault(doc.page_content, [])
+                if doc not in variants:
+                    variants.append(doc)
+                key = (doc.page_content, variants.index(doc))
+                if key in seen:
+                    continue
+                seen.add(key)
                 scores[key] = scores.get(key, 0) + 1 / (k_rrf + rank + 1)
-                doc_map[key] = doc
         sorted_keys = sorted(scores, key=scores.__getitem__, reverse=True)
-        return [doc_map[k] for k in sorted_keys]
+        return [by_text[text][variant] for text, variant in sorted_keys]
 
     def _hybrid_search(
         self,
@@ -143,3 +181,18 @@ class VectorStoreAdapter:
                 )
             return self._hybrid_search(question, k, retrieval_filter)
         return self._semantic_search(question, k, retrieval_filter, collection_name)
+
+
+def matches_replacement(metadata: Dict[str, Any], match: RetrievalFilter) -> bool:
+    """Compare scalar metadata exactly, without provider array or numeric coercion."""
+    if isinstance(match, And):
+        return all(matches_replacement(metadata, child) for child in match.filters)
+    if isinstance(match, Or):
+        return any(matches_replacement(metadata, child) for child in match.filters)
+    if isinstance(match, (Eq, In)):
+        value = metadata.get(match.field)
+        candidates = (match.value,) if isinstance(match, Eq) else match.values
+        return any(
+            type(value) is type(other) and value == other for other in candidates
+        )
+    return False

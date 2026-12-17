@@ -10,6 +10,7 @@ import unittest
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_ROOT = PROJECT_ROOT / "examples"
 EXAMPLE_PATHS = (
+    "scoped_retrieval.py",
     "classic/directory_ingestion.py",
     "classic/local_ollama.py",
     "classic/openai_models.py",
