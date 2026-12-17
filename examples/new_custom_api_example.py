@@ -29,7 +29,7 @@ config = RAGConfig(
     custom_cross_encoder_model=MyCrossEncoderModel(...),
     # k = Settings.DEFAULT_K,
     # system_prompt = Settings.DEFAULT_SYSTEM_PROMPT,
-    knowledge_base = knowledge_base
+    knowledge_base=knowledge_base,
 )
 
 pipeline = RAGPipeline(
