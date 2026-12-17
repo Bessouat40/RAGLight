@@ -1,5 +1,6 @@
 # RAGLight
 
+![License](https://img.shields.io/github/license/Bessouat40/RAGLight)
 [![Downloads](https://static.pepy.tech/personalized-badge/raglight?period=total&units=international_system&left_color=grey&right_color=red&left_text=Downloads)](https://pepy.tech/projects/raglight)
 
 RAGLight 4 is a small, typed Python toolkit for composing classic and agentic
