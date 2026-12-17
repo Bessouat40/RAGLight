@@ -5,9 +5,11 @@ retrieval-augmented generation pipelines. The core package has no third-party
 runtime dependency: applications inject an LLM, an embedding model, a vector
 store, and optional behavior through public structural protocols.
 
-> RAGLight 4 is a breaking release. The v3 builder, global settings, API server,
-> CLI, UI, and legacy agentic runtime were removed instead of being carried as
-> compatibility layers. The v4 agentic API is a new implementation.
+> RAGLight 4 is a breaking release. The v3 builder, global settings, CLI, UI,
+> REST API, and legacy agentic runtime were removed instead of being carried as
+> compatibility layers. The v4 agentic API is a new implementation, and the new
+> `raglight serve` HTTP server replaces the v3 CLI and REST API. See the
+> [migration guide](https://github.com/Bessouat40/RAGLight/blob/main/docs/migration-v3-to-v4.md).
 
 ## Requirements
 
@@ -19,12 +21,20 @@ pip install raglight
 pip install "raglight[ollama,chroma,documents]"
 ```
 
-Available extras are `openai`, `ollama`, `mistral`, `gemini`, `bedrock`,
-`huggingface`, `documents`, `chroma`, `qdrant`, `langfuse`, and `agentic-mcp`.
+| Extra | Provides |
+| --- | --- |
+| `ollama`, `openai`, `mistral`, `gemini`, `bedrock` | LLM and embedding providers (`openai` also covers LM Studio and OpenAI-compatible endpoints) |
+| `huggingface` | Local embeddings and cross-encoder reranking |
+| `chroma`, `qdrant` | Vector stores with semantic, BM25, and hybrid search |
+| `documents` | Text, Markdown, HTML, code, and PDF processors |
+| `langfuse` | Native tracing |
+| `agentic-mcp` | MCP tools for Agentic RAG |
+| `server` | The `raglight serve` HTTP API |
+| `server-redis` | Redis sessions, jobs, and locks for several server workers |
 
 ## Copy-paste examples
 
-The [examples index](examples/README.md) contains complete runnable workflows
+The [examples index](https://github.com/Bessouat40/RAGLight/blob/main/examples/README.md) contains complete runnable workflows
 for classic RAG with Ollama, OpenAI, and OpenAI-compatible endpoints; recursive
 directory ingestion; Agentic RAG; MCP tools; custom agents; and custom
 components. Each provider example includes its exact installation and execution
@@ -70,6 +80,9 @@ class MyLLM:
     def generate(self, input: dict[str, object]) -> str:
         return "RAGLight is extended through structural component contracts."
 
+    def generate_streaming(self, input: dict[str, object]):
+        yield self.generate(input)
+
 
 class MyEmbeddings:
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -108,8 +121,9 @@ print(response.events)
 `generate()` returns an immutable `RAGResponse`. Its `answer`, `sources`,
 structured execution `events`, per-stage `timings`, `metadata`, and `trace_id`
 can be consumed directly or converted into transport-friendly values with
-`response.to_dict()`. Streaming continues to yield text chunks through
-`pipeline.stream(...)`. Async applications use `await pipeline.agenerate(...)`
+`response.to_dict()`. Streaming yields text chunks through
+`pipeline.stream(...)`; pass `on_sources=` to receive the retrieved documents
+before the first chunk. Async applications use `await pipeline.agenerate(...)`
 and `async for chunk in pipeline.astream(...)`; sessions offer the same
 methods.
 
@@ -159,15 +173,16 @@ pipeline = RAGPipeline(
 ```
 
 The rewritten value is used for retrieval and reranking; generation still sees
-the original question and history. Successful responses expose the rewritten
-query in `response.metadata["retrieval_query"]` and add a `reformulation` event.
+the original question and history. Successful responses add a
+`reformulation` event and, when the query changed, expose it in
+`response.metadata["retrieval_query"]`.
 
 A session commits a turn only after generation or streaming completes. Failed
 or abandoned streams do not leave partial conversation state behind. Separate
 sessions share configured components without sharing history.
 
 See
-[`examples/extending/custom_components.py`](examples/extending/custom_components.py)
+[`examples/extending/custom_components.py`](https://github.com/Bessouat40/RAGLight/blob/main/examples/extending/custom_components.py)
 for a complete executable example.
 
 ## Agentic RAG
@@ -198,6 +213,8 @@ response = pipeline.generate("Use the knowledge base and weather tool to answer"
 
 The built-in `retrieve` tool uses the injected vector store and optional
 reranker, and accepts a metadata `filter` to search one document or version.
+A `retrieval_filter` passed to `generate()` bounds every built-in tool call, so
+the agent can narrow its view but never leave the caller's scope.
 With Chroma or Qdrant, the agent also gets `describe_knowledge_base`, to see
 which documents and metadata fields exist, and `read_document`, to read the
 chunks around a promising result. Each chunk keeps one `[n]` citation number
@@ -219,8 +236,8 @@ pip install "raglight[agentic-mcp]"
 ```
 
 `raglight.agentic.mcp.MCPTool` wraps a tool on a caller-managed, connected MCP
-client. See the [Agentic RAG examples](examples/README.md#agentic-rag) and the
-[public API guide](docs/public-api.md) for complete examples.
+client. See the [Agentic RAG examples](https://github.com/Bessouat40/RAGLight/blob/main/examples/README.md#agentic-rag) and the
+[public API guide](https://github.com/Bessouat40/RAGLight/blob/main/docs/public-api.md) for complete examples.
 
 ### Directory ingestion
 
@@ -248,8 +265,10 @@ Traversal is recursive and deterministic by default. Common generated
 directories and symlinks are skipped, unsupported extensions are reported,
 and one failed file does not discard successful files. Use
 `ignored_directories`, `recursive`, `chunk_size`, and `chunk_overlap` on each
-`FolderSource` to customize discovery and processing. See
-[`examples/classic/directory_ingestion.py`](examples/classic/directory_ingestion.py)
+`FolderSource` to customize discovery and processing, and
+`metadata={"tenant": "acme"}` to stamp fixed values, such as a tenant for
+scoped retrieval, on every chunk of a folder. See
+[`examples/classic/directory_ingestion.py`](https://github.com/Bessouat40/RAGLight/blob/main/examples/classic/directory_ingestion.py)
 for a local Ollama and Chroma example.
 
 To reindex without retaining old chunks at the same path, pass
@@ -258,7 +277,7 @@ changed since they were last indexed, and `prune=True` to delete the chunks of
 files removed from the folder. `pipeline.delete(match=Eq("source", path))`
 deletes chunks directly. For a composite identity, use the names
 of metadata fields supplied by your processor; see the
-[ingestion API](docs/public-api.md#directory-ingestion).
+[ingestion API](https://github.com/Bessouat40/RAGLight/blob/main/docs/public-api.md#directory-ingestion).
 
 ## Built-in integrations
 
@@ -375,21 +394,25 @@ default_registries.llms.register("my-llm", MyLLM)
 
 Registration is never required when passing a component instance directly.
 See
-[`examples/extending/registry_configuration.py`](examples/extending/registry_configuration.py)
+[`examples/extending/registry_configuration.py`](https://github.com/Bessouat40/RAGLight/blob/main/examples/extending/registry_configuration.py)
 for an offline custom-registry example.
 
 ## HTTP server
 
 `raglight serve` deploys a pipeline as an authenticated HTTP API with
-per-tenant scoping, sessions, streaming, and document upload:
+per-tenant scoping, classic and agentic generation, server-sent-event
+streaming, server-kept sessions, and document upload with background ingestion:
 
 ```bash
 pip install "raglight[server,ollama,qdrant,documents]"
 raglight serve --config deploy/raglight.yaml
 ```
 
-`deploy/docker-compose.yml` runs it with Ollama, Qdrant, and Redis. See
-[docs/server.md](docs/server.md) for settings, endpoints, and operations.
+API keys carry roles and a metadata scope that is enforced on retrieval and
+stamped on uploaded documents. [`deploy/docker-compose.yml`](https://github.com/Bessouat40/RAGLight/blob/main/deploy/docker-compose.yml)
+runs the server with Ollama, Qdrant, and Redis. See
+[`docs/server.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/server.md) for settings, endpoints, limits, and
+operations.
 
 ## Architecture
 
@@ -407,8 +430,8 @@ integrations -> registry/contracts/models <- pipeline
 - agentic orchestration is intentionally separate from the classic RAG API.
 
 The detailed boundaries are documented in
-[`docs/architecture.md`](docs/architecture.md), and the v3 migration table is in
-[`docs/migration-v3-to-v4.md`](docs/migration-v3-to-v4.md).
+[`docs/architecture.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/architecture.md), and the v3 migration table is in
+[`docs/migration-v3-to-v4.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/migration-v3-to-v4.md).
 
 ## Development
 
@@ -423,8 +446,8 @@ make check
 
 `make check` runs formatting, linting, type checking, architecture rules, unit
 tests, integration tests, end-to-end tests, and an isolated wheel validation.
-See [`docs/testing.md`](docs/testing.md) and
-[`docs/development.md`](docs/development.md) for the contribution workflow.
+See [`docs/testing.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/testing.md) and
+[`docs/development.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/development.md) for the contribution workflow.
 
 ## License
 

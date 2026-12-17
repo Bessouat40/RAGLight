@@ -7,7 +7,7 @@ All notable changes to RAGLight are documented here. Versions follow
 
 RAGLight 4 is a rewrite around a small, typed core. It is a breaking release:
 there are no compatibility shims for v3. Follow the
-[migration guide](docs/migration-v3-to-v4.md).
+[migration guide](https://github.com/Bessouat40/RAGLight/blob/main/docs/migration-v3-to-v4.md).
 
 ### Removed
 
@@ -68,7 +68,7 @@ there are no compatibility shims for v3. Follow the
   cap (503 `overloaded`) bound slow or runaway answers. Uploads are moved into
   place only under their scope's ingestion lock, and deletions remove chunks
   before files so they can be retried. Lexical search modes require a single
-  worker. See `docs/server.md`.
+  worker. See [`docs/server.md`](https://github.com/Bessouat40/RAGLight/blob/main/docs/server.md).
 - `RAGPipeline.stream`/`astream(on_sources=...)` reports the retrieved
   sources before the first chunk, and `FolderSource(metadata=...)` stamps
   fixed values such as a tenant on every chunk of a folder.
@@ -80,10 +80,24 @@ there are no compatibility shims for v3. Follow the
 
 ### Changed
 
+- **Dependencies are opt-in.** v3 installed every provider, the CLI, the API
+  server, and the UI with `pip install raglight`; v4 installs none of them.
+  Install the extras you use, for example
+  `pip install "raglight[ollama,chroma,documents]"`.
+- The `raglight` command now has one subcommand, `serve`; the v3 chat commands
+  are gone.
 - Custom vector stores implement `similarity_search(question, k=5, *,
   retrieval_filter=None)` and must apply or reject a non-`None` filter.
 - Stores used for ingestion implement `get_documents`, `add_documents`,
   `replace_documents`, and `delete_documents`.
+
+### Security
+
+- Locked development and CI dependencies are upgraded to their fixed releases,
+  and the `black` dev dependency requires 26.10.1 or later.
+- `chromadb` 1.5.9, the latest release, has advisories against the Chroma HTTP
+  server and its multi-tenant authorization. RAGLight does not run that server;
+  if you run one yourself, upgrade it when a fixed release is available.
 
 ## [3.4.7] and earlier
 
