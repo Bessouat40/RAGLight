@@ -123,6 +123,43 @@ class PipelineAsyncTests(unittest.TestCase):
             asyncio.run(collect(build(ThreadRecordingLLM()).astream("  ")))
 
 
+class StreamSourcesTests(unittest.TestCase):
+    def test_stream_reports_the_retrieved_sources_before_the_first_chunk(self):
+        events = []
+
+        class OrderLLM(ThreadRecordingLLM):
+            def generate_streaming(self, input):
+                for chunk in super().generate_streaming(input):
+                    events.append(("chunk", chunk))
+                    yield chunk
+
+        pipeline = build(OrderLLM(chunks=("a", "b")))
+        chunks = list(
+            pipeline.stream(
+                "question", on_sources=lambda docs: events.append(("sources", docs))
+            )
+        )
+
+        self.assertEqual(["a", "b"], chunks)
+        self.assertEqual("sources", events[0][0])
+        self.assertEqual(["context"], [doc.page_content for doc in events[0][1]])
+        self.assertEqual([("chunk", "a"), ("chunk", "b")], events[1:])
+
+    def test_astream_forwards_the_sources_callback(self):
+        received = []
+
+        asyncio.run(
+            collect(
+                build(ThreadRecordingLLM()).astream(
+                    "question", on_sources=received.append
+                )
+            )
+        )
+
+        self.assertEqual(1, len(received))
+        self.assertEqual("guide.md", received[0][0].metadata["source"])
+
+
 class ConversationSessionAsyncTests(unittest.TestCase):
     def test_agenerate_commits_the_turn(self):
         llm = ThreadRecordingLLM()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import unittest
 
@@ -26,6 +27,19 @@ class FakePipeline:
         self.error = error
         self.calls = []
         self.release = None
+
+    async def astream(
+        self, question, *, history=(), retrieval_filter=None, on_sources=None
+    ):
+        self.calls.append(
+            {"question": question, "history": list(history), "filter": retrieval_filter}
+        )
+        if on_sources is not None:
+            on_sources([Document("chunk", {"source": "a.md", "tenant": "acme"})])
+        for index, chunk in enumerate(("Hel", "lo")):
+            if self.error is not None and index == 1:
+                raise self.error
+            yield chunk
 
     async def agenerate(self, question, *, history=(), retrieval_filter=None):
         self.calls.append(
@@ -376,6 +390,92 @@ class SessionTests(ServerTestCase):
         self.assertEqual(200, first_status)
         self.assertEqual(409, second.status_code)
         self.assertEqual("session_busy", second.json()["error"]["code"])
+
+
+def parse_sse(text):
+    events = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+class StreamTests(ServerTestCase):
+    def stream(self, body, headers=ACME, client=None):
+        response = (client or self.client).post(
+            "/v1/generate/stream", json=body, headers=headers
+        )
+        return response
+
+    def test_classic_answers_stream_sources_then_text_then_done(self):
+        response = self.stream({"question": "q"})
+
+        self.assertEqual(200, response.status_code)
+        self.assertTrue(
+            response.headers["content-type"].startswith("text/event-stream")
+        )
+        self.assertEqual("no-cache", response.headers["cache-control"])
+        events = parse_sse(response.text)
+        self.assertEqual(
+            ["sources", "delta", "delta", "done"], [name for name, _ in events]
+        )
+        self.assertEqual("a.md", events[0][1]["sources"][0]["metadata"]["source"])
+        self.assertEqual(["Hel", "lo"], [data["text"] for name, data in events[1:3]])
+        self.assertEqual({"answer": "Hello", "session_id": None}, events[3][1])
+        self.assertEqual(Eq("tenant", "acme"), self.classic.calls[0]["filter"])
+
+    def test_agentic_answers_use_the_same_events(self):
+        events = parse_sse(self.stream({"question": "q", "mode": "agentic"}).text)
+
+        self.assertEqual(["sources", "delta", "done"], [name for name, _ in events])
+        self.assertEqual("agentic: q", events[1][1]["text"])
+        self.assertEqual("agentic: q", events[2][1]["answer"])
+        self.assertEqual(
+            "8eb7ae39-5f19-4f57-b99a-362f7dc4155e", events[2][1]["trace_id"]
+        )
+
+    def test_a_streamed_turn_is_committed_to_its_session(self):
+        session_id = self.client.post("/v1/sessions", headers=ACME).json()["session_id"]
+
+        for question in ("first", "second"):
+            events = parse_sse(
+                self.stream({"question": question, "session_id": session_id}).text
+            )
+            self.assertEqual(session_id, events[-1][1]["session_id"])
+
+        self.assertEqual(
+            [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "Hello"},
+            ],
+            self.classic.calls[1]["history"],
+        )
+
+    def test_errors_before_the_stream_are_plain_http_errors(self):
+        self.assertEqual(401, self.stream({"question": "q"}, headers={}).status_code)
+        response = self.stream({"question": "q", "session_id": "missing"})
+        self.assertEqual(404, response.status_code)
+        self.assertEqual("session_not_found", response.json()["error"]["code"])
+
+    def test_a_failure_mid_stream_ends_with_an_error_event_and_commits_nothing(self):
+        session_id = self.client.post("/v1/sessions", headers=ACME).json()["session_id"]
+        client = self.make_client(classic=FakePipeline(error=ConnectionError("down")))
+
+        response = self.stream(
+            {"question": "q", "session_id": session_id}, client=client
+        )
+
+        events = parse_sse(response.text)
+        self.assertEqual(["sources", "delta", "error"], [name for name, _ in events])
+        self.assertEqual("upstream_unavailable", events[-1][1]["code"])
+        self.assertEqual(response.headers["x-request-id"], events[-1][1]["request_id"])
+        history = self.client.get(f"/v1/sessions/{session_id}", headers=ACME).json()
+        self.assertEqual([], history["messages"])
+        # The session lock was released: the next turn is accepted.
+        self.assertEqual(
+            200,
+            self.stream({"question": "q", "session_id": session_id}).status_code,
+        )
 
 
 if __name__ == "__main__":

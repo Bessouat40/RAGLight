@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import inspect
+import json
 import logging
 import re
 from time import perf_counter
@@ -21,7 +22,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -428,20 +429,7 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
     ) -> dict[str, Any]:
         """Answer one question with classic RAG or the agent."""
 
-        if len(body.question) > settings.http.max_question_chars:
-            raise ApiError(
-                422,
-                "invalid_request",
-                f"question is longer than {settings.http.max_question_chars} "
-                "characters",
-            )
-        pipeline = services.classic if body.mode == "classic" else services.agentic
-        if pipeline is None:
-            raise ApiError(
-                400, "agent_disabled", "The agent is disabled on this server."
-            )
-        scope = caller_scope(principal, body.filter)
-        question = body.question.strip()
+        pipeline, scope, question = _prepare(settings, services, principal, body)
 
         if body.session_id is None:
             history = [message.model_dump() for message in body.history or []]
@@ -470,6 +458,48 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
                 ],
             )
         return {**response.to_dict(), "session_id": body.session_id}
+
+    @app.post(
+        "/v1/generate/stream",
+        tags=["generation"],
+        response_class=StreamingResponse,
+        responses={
+            200: {
+                "content": {"text/event-stream": {}},
+                "description": "Server-sent events: sources, delta (repeated), "
+                "then done, or error if generation fails midway.",
+            }
+        },
+    )
+    async def generate_stream(
+        body: GenerateRequest,
+        request: Request,
+        services: ServicesDep,
+        principal: Principal = require("query"),
+    ) -> StreamingResponse:
+        """Stream an answer as server-sent events.
+
+        Errors found before streaming starts (authentication, validation, an
+        unknown or busy session) are plain JSON responses.
+        """
+
+        pipeline, scope, question = _prepare(settings, services, principal, body)
+        events = _stream_events(
+            services,
+            principal,
+            body,
+            pipeline,
+            scope,
+            question,
+            request_id=request.state.request_id,
+            max_turns=max_turns,
+        )
+        await events.__anext__()  # Takes the session's turn lock, or raises.
+        return StreamingResponse(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post(
         "/v1/sessions",
@@ -512,6 +542,165 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
         return Response(status_code=204)
 
 
+def _prepare(
+    settings: ServerSettings,
+    services: Services,
+    principal: Principal,
+    body: GenerateRequest,
+) -> tuple[Any, RetrievalFilter | None, str]:
+    if len(body.question) > settings.http.max_question_chars:
+        raise ApiError(
+            422,
+            "invalid_request",
+            f"question is longer than {settings.http.max_question_chars} characters",
+        )
+    pipeline = services.classic if body.mode == "classic" else services.agentic
+    if pipeline is None:
+        raise ApiError(400, "agent_disabled", "The agent is disabled on this server.")
+    return pipeline, caller_scope(principal, body.filter), body.question.strip()
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _sources(documents: Any) -> dict[str, Any]:
+    return {
+        "sources": [
+            {"page_content": doc.page_content, "metadata": dict(doc.metadata)}
+            for doc in documents
+        ]
+    }
+
+
+async def _stream_events(
+    services: Services,
+    principal: Principal,
+    body: GenerateRequest,
+    pipeline: Any,
+    scope: RetrievalFilter | None,
+    question: str,
+    *,
+    request_id: str,
+    max_turns: int | None,
+) -> AsyncIterator[str]:
+    """Yield server-sent events; the first, empty item marks the lock as held."""
+
+    session_id = body.session_id
+    turn = None
+    history = [message.model_dump() for message in body.history or []]
+    if session_id is not None:
+        stored = await services.sessions.history(principal.name, session_id)
+        if stored is None:
+            raise _session_not_found()
+        turn = services.sessions.turn(principal.name, session_id)
+        try:
+            await turn.__aenter__()
+        except KeyError as error:
+            raise _session_not_found() from error
+        except SessionBusyError as error:
+            raise _session_busy() from error
+        history = await services.sessions.history(principal.name, session_id) or []
+    try:
+        yield ""
+        sent: list[str] = []
+        try:
+            if body.mode == "classic":
+                found: list[Any] = []
+                sources_sent = False
+                async for chunk in pipeline.astream(
+                    question,
+                    history=recent_history(history, max_turns),
+                    retrieval_filter=scope,
+                    on_sources=found.append,
+                ):
+                    if not sources_sent:
+                        yield _sse("sources", _sources(found[0] if found else []))
+                        sources_sent = True
+                    sent.append(chunk)
+                    yield _sse("delta", {"text": chunk})
+                if not sources_sent:
+                    yield _sse("sources", _sources(found[0] if found else []))
+                answer = "".join(sent)
+                done: dict[str, Any] = {"answer": answer, "session_id": session_id}
+            else:
+                response = await run_pipeline(
+                    pipeline,
+                    question,
+                    history=recent_history(history, max_turns),
+                    retrieval_filter=scope,
+                )
+                answer = response.answer
+                yield _sse("sources", _sources(response.sources))
+                yield _sse("delta", {"text": answer})
+                done = {
+                    "answer": answer,
+                    "session_id": session_id,
+                    "trace_id": response.trace_id,
+                    "metadata": dict(response.metadata),
+                }
+        except ApiError as error:
+            yield _sse(
+                "error",
+                {
+                    "code": error.code,
+                    "message": error.message,
+                    "request_id": request_id,
+                    **error.details,
+                },
+            )
+            return
+        except (ConnectionError, TimeoutError) as error:
+            logger.warning("provider unavailable while streaming: %s", error)
+            yield _sse(
+                "error",
+                {
+                    "code": "upstream_unavailable",
+                    "message": "A model or storage provider is unreachable. "
+                    "Retry later.",
+                    "request_id": request_id,
+                },
+            )
+            return
+        except Exception:
+            logger.exception(
+                "unhandled error while streaming (request_id=%s)",
+                request_id,
+                extra={"request_id": request_id},
+            )
+            yield _sse(
+                "error",
+                {
+                    "code": "internal_error",
+                    "message": "The server failed while streaming. Report the "
+                    "request_id to the operator.",
+                    "request_id": request_id,
+                },
+            )
+            return
+        if session_id is not None:
+            await services.sessions.append(
+                principal.name,
+                session_id,
+                [
+                    {"role": "user", "content": question},
+                    {"role": "assistant", "content": answer},
+                ],
+            )
+        yield _sse("done", done)
+    finally:
+        if turn is not None:
+            await turn.__aexit__(None, None, None)
+
+
+def _session_busy() -> ApiError:
+    return ApiError(
+        409,
+        "session_busy",
+        "Another turn of this session is still running; wait for it to finish.",
+    )
+
+
 def _session_not_found() -> ApiError:
     return ApiError(
         404,
@@ -532,11 +721,7 @@ async def _session_turn(
     except KeyError as error:
         raise _session_not_found() from error
     except SessionBusyError as error:
-        raise ApiError(
-            409,
-            "session_busy",
-            "Another turn of this session is still running; wait for it to finish.",
-        ) from error
+        raise _session_busy() from error
     try:
         yield
     except BaseException as error:

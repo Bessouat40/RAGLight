@@ -50,6 +50,16 @@ of the default executor and `astream` runs the whole `stream` in one worker
 thread, pulling each chunk only when the caller asks for it. The event loop
 stays free while the LLM works; each running request occupies one thread.
 
+To show sources while an answer streams, pass `on_sources` to `stream` or
+`astream`. It receives the documents given to the LLM (after reranking) once,
+before the first chunk; with `astream` it runs in the worker thread:
+
+```python
+sources = []
+async for chunk in pipeline.astream("What is RAGLight?", on_sources=sources.extend):
+    ...
+```
+
 ### Scoped retrieval
 
 Classic generation and streaming accept an optional provider-neutral filter:
