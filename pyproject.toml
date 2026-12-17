@@ -65,6 +65,18 @@ qdrant = [
     "rank_bm25>=0.2.2",
     "typing-extensions>=4.15.0",
 ]
+server = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pyyaml>=6.0",
+    "python-multipart>=0.0.18",
+]
+server-redis = [
+    "redis>=5.0.0",
+]
+[project.scripts]
+raglight = "raglight.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -72,6 +84,7 @@ where = ["src"]
 dev = [
     "black>=25.12.0",
     "build>=1.2.2",
+    "fakeredis>=2.26.0",
     "mypy>=1.15.0",
     "ruff>=0.11.0",
 ]

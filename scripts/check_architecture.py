@@ -12,17 +12,19 @@ V4_APPLICATION_DIRECTORIES = {"agentic", "pipeline"}
 CORE_DIRECTORIES = {"contracts", "models"}
 CORE_FILES = {"registry.py"}
 FORBIDDEN_APPLICATION_PREFIXES = {
-    "agentic": ("raglight.integrations", "raglight.pipeline"),
-    "pipeline": ("raglight.agentic", "raglight.integrations"),
+    "agentic": ("raglight.integrations", "raglight.pipeline", "raglight.server"),
+    "pipeline": ("raglight.agentic", "raglight.integrations", "raglight.server"),
 }
 FORBIDDEN_CORE_PREFIXES = (
     "raglight.agentic",
     "raglight.integrations",
     "raglight.pipeline",
+    "raglight.server",
 )
 OPTIONAL_SDK_MODULES = {
     "boto3",
     "chromadb",
+    "fastapi",
     "langchain",
     "langchain_aws",
     "langchain_core",
@@ -31,7 +33,11 @@ OPTIONAL_SDK_MODULES = {
     "langchain_ollama",
     "langchain_openai",
     "qdrant_client",
+    "redis",
     "sentence_transformers",
+    "starlette",
+    "uvicorn",
+    "yaml",
 }
 
 
