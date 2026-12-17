@@ -16,6 +16,7 @@ UNIT_DIRECTORIES = (
     "tests_embeddings",
     "tests_llm",
     "tests_rag",
+    "tests_server",
     "tests_vector_store",
 )
 TIERS = {

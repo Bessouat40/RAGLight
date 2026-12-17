@@ -13,8 +13,8 @@ there are no compatibility shims for v3. Follow the
 
 - The v3 `Builder`, global `Settings`, `RAGConfig`/`VectorStoreConfig`,
   abstract base classes, and deep `raglight.rag.*` imports.
-- The v3 CLI, REST API server, UI, and LangGraph-based agentic runtime. A
-  deployable API server built on the v4 core is planned for a later release.
+- The v3 CLI, REST API server, UI, and LangGraph-based agentic runtime. The
+  new `raglight serve` replaces the CLI and API server.
 - `GitHubSource` and adapter-level `ingest(...)` arguments.
 
 ### Added
@@ -56,6 +56,22 @@ there are no compatibility shims for v3. Follow the
   built-in tool. Citations are numbered across the whole run, and the default
   planner keeps a bounded working memory (`max_context_chars`, 24,000 by
   default): an action log plus each piece of evidence once.
+- **Deployable HTTP server.** `raglight serve` (extras `server`,
+  `server-redis`) exposes classic and agentic generation, server-sent-event
+  streaming with sources, per-caller sessions (memory or Redis), and document
+  upload with background ingestion jobs. API keys carry a metadata scope that
+  is enforced on retrieval and stamped on uploaded chunks. Settings come from
+  one YAML/TOML/JSON file with environment overrides; responses use stable
+  error codes and request ids, with JSON logs. A Dockerfile and a compose
+  stack (Ollama, Qdrant, Redis) are in `deploy/`. Generation deadlines
+  (504 `generation_timeout`), SSE keepalives, and a per-worker concurrency
+  cap (503 `overloaded`) bound slow or runaway answers. Uploads are moved into
+  place only under their scope's ingestion lock, and deletions remove chunks
+  before files so they can be retried. Lexical search modes require a single
+  worker. See `docs/server.md`.
+- `RAGPipeline.stream`/`astream(on_sources=...)` reports the retrieved
+  sources before the first chunk, and `FolderSource(metadata=...)` stamps
+  fixed values such as a tenant on every chunk of a folder.
 - **Native Langfuse tracing** through the `Tracer` contract, and opt-in query
   reformulation for conversational retrieval.
 - **Lazy BM25 indexes** that keep chunk metadata and rebuild once after a

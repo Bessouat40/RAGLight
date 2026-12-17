@@ -46,6 +46,8 @@ class PackagingTests(unittest.TestCase):
                 "ollama",
                 "openai",
                 "qdrant",
+                "server",
+                "server-redis",
             },
             set(extras),
         )
@@ -69,8 +71,21 @@ class PackagingTests(unittest.TestCase):
                     )
                 )
 
-    def test_removed_v3_applications_have_no_console_entry_point(self):
-        self.assertNotIn("scripts", self.project)
+    def test_the_only_console_entry_point_is_the_v4_cli(self):
+        self.assertEqual({"raglight": "raglight.cli:main"}, self.project["scripts"])
+
+    def test_the_http_stack_is_owned_only_by_the_server_extras(self):
+        extras = self.project["optional-dependencies"]
+        owners = {
+            name
+            for name, requirements in extras.items()
+            if any(
+                requirement.startswith(("fastapi", "uvicorn", "redis"))
+                for requirement in requirements
+            )
+        }
+
+        self.assertEqual({"server", "server-redis"}, owners)
 
     def test_vector_store_extras_do_not_bundle_document_processing(self):
         extras = self.project["optional-dependencies"]

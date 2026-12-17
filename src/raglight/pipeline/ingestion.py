@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import hashlib
+import json
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -135,7 +136,7 @@ def ingest_folders(
                     chunk_overlap=source.chunk_overlap,
                 )
                 chunks, match, identities = _prepare_chunks(
-                    processed, path, replace_fields, content_hash
+                    processed, path, replace_fields, content_hash, source.metadata
                 )
                 _claim_identities(
                     identities, str(path), replace_fields, claimed_identities
@@ -306,6 +307,8 @@ def _content_hash(path: Path, source: FolderSource) -> str:
         for block in iter(lambda: file.read(1 << 20), b""):
             digest.update(block)
     digest.update(f"\0{source.chunk_size}\0{source.chunk_overlap}".encode())
+    if source.metadata:
+        digest.update(json.dumps(sorted(source.metadata.items())).encode())
     return digest.hexdigest()
 
 
@@ -334,6 +337,7 @@ def _prepare_chunks(
     path: Path,
     replace_fields: tuple[str, ...],
     content_hash: str,
+    folder_metadata: Mapping[str, Any],
 ) -> tuple[list[Document], RetrievalFilter | None, list[Identity]]:
     if not isinstance(processed, dict):
         raise TypeError("document processor must return a dictionary")
@@ -348,6 +352,7 @@ def _prepare_chunks(
             raise TypeError("document processor chunks must be Document values")
         metadata = {
             **chunk.metadata,
+            **folder_metadata,
             "source": str(path),
             "content_hash": content_hash,
             "chunk_index": chunk_index,

@@ -50,6 +50,16 @@ of the default executor and `astream` runs the whole `stream` in one worker
 thread, pulling each chunk only when the caller asks for it. The event loop
 stays free while the LLM works; each running request occupies one thread.
 
+To show sources while an answer streams, pass `on_sources` to `stream` or
+`astream`. It receives the documents given to the LLM (after reranking) once,
+before the first chunk; with `astream` it runs in the worker thread:
+
+```python
+sources = []
+async for chunk in pipeline.astream("What is RAGLight?", on_sources=sources.extend):
+    ...
+```
+
 ### Scoped retrieval
 
 Classic generation and streaming accept an optional provider-neutral filter:
@@ -242,6 +252,14 @@ added to the replacement filter, and stores limit filter size.
 Replacement is not transactional: a failure after writing can leave duplicates. Serialize writes to the same collection if
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
 text and does not support double quotes in replacement field names.
+
+`FolderSource(metadata={...})` stamps fixed values on every chunk of that
+folder, for example `{"tenant": "acme"}` so that a scoped retrieval finds
+them. These values override any the processor supplies, so a document cannot
+claim another tenant through its own metadata. They are part of the
+`content_hash`, so changing them reprocesses files even with
+`skip_unchanged=True`. Keys must be non-empty strings other than `source`,
+`content_hash`, and `chunk_index`; values must be scalars.
 
 Every chunk also receives two more metadata fields, which override values
 supplied by the processor, like `source`. `chunk_index` is the chunk's 0-based

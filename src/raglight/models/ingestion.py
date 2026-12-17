@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
+
+RESERVED_METADATA = frozenset({"source", "content_hash", "chunk_index"})
 
 DEFAULT_IGNORED_DIRECTORIES = (
     ".git",
@@ -26,9 +30,19 @@ class FolderSource:
     ignored_directories: tuple[str, ...] = DEFAULT_IGNORED_DIRECTORIES
     chunk_size: int = 2500
     chunk_overlap: int = 250
+    metadata: Mapping[str, str | int | float | bool] = field(default_factory=dict)
+    """Values stamped on every chunk of this folder, over the processor's own."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", Path(self.path))
+        for key, value in dict(self.metadata).items():
+            if not isinstance(key, str) or not key:
+                raise ValueError("folder metadata keys must be non-empty strings")
+            if key in RESERVED_METADATA:
+                raise ValueError(f"folder metadata key {key!r} is reserved")
+            if not isinstance(value, (str, int, float, bool)):
+                raise ValueError(f"folder metadata {key!r} must be a scalar value")
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
         object.__setattr__(self, "ignored_directories", tuple(self.ignored_directories))
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than zero")

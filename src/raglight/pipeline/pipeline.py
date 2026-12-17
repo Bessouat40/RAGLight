@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from time import perf_counter
 from typing import Any
@@ -271,12 +271,19 @@ class RAGPipeline:
         *,
         history: Sequence[Mapping[str, str]] = (),
         retrieval_filter: RetrievalFilter | None = None,
+        on_sources: Callable[[Sequence[Document]], None] | None = None,
     ) -> AsyncIterator[str]:
-        """Yield the chunks of ``stream`` to ``async for`` from a worker thread."""
+        """Yield the chunks of ``stream`` to ``async for`` from a worker thread.
+
+        ``on_sources`` runs in that worker thread.
+        """
 
         return iterate_in_thread(
             lambda: self.stream(
-                question, history=history, retrieval_filter=retrieval_filter
+                question,
+                history=history,
+                retrieval_filter=retrieval_filter,
+                on_sources=on_sources,
             )
         )
 
@@ -286,8 +293,14 @@ class RAGPipeline:
         *,
         history: Sequence[Mapping[str, str]] = (),
         retrieval_filter: RetrievalFilter | None = None,
+        on_sources: Callable[[Sequence[Document]], None] | None = None,
     ) -> Iterable[str]:
-        """Retrieve context and yield generated text chunks in order."""
+        """Retrieve context and yield generated text chunks in order.
+
+        ``on_sources`` receives the documents given to the LLM, after any
+        reranking, before the first chunk; use it to show sources while the
+        answer streams.
+        """
 
         trace_id = str(uuid4())
         with self._observe(
@@ -297,9 +310,11 @@ class RAGPipeline:
             metadata={"top_k": self._config.top_k},
             trace_id=trace_id,
         ) as trace:
-            payload, _, _, _, _, _ = self._prepare_generation(
+            payload, documents, _, _, _, _ = self._prepare_generation(
                 question, history, retrieval_filter
             )
+            if on_sources is not None:
+                on_sources(documents)
             chunks: list[str] = []
             with self._observe(
                 name="raglight.generation",

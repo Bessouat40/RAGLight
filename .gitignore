@@ -110,3 +110,5 @@ Thumbs.db
 
 # Persistent index of scripts/smoke_real_llm.py --corpus raglight
 .raglight-smoke/
+# Default data directory of raglight serve (uploads)
+raglight-data/

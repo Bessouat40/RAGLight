@@ -603,6 +603,64 @@ class DirectoryIngestionTests(unittest.TestCase):
                 ).ingest([FolderSource(path=root)])
 
 
+class FolderMetadataTests(unittest.TestCase):
+    def test_folder_metadata_is_stamped_on_every_chunk_and_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.txt").write_text("alpha", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            pipeline.ingest(
+                [
+                    FolderSource(
+                        path=root, metadata={"tenant": "acme", "tags": "override"}
+                    )
+                ]
+            )
+
+        metadata = store.documents[0].metadata
+        self.assertEqual("acme", metadata["tenant"])
+        self.assertEqual("override", metadata["tags"])
+        self.assertEqual(str(root / "a.txt"), metadata["source"])
+
+    def test_changing_folder_metadata_reprocesses_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.txt").write_text("alpha", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            pipeline.ingest([FolderSource(path=root, metadata={"tenant": "a"})])
+            same = pipeline.ingest(
+                [FolderSource(path=root, metadata={"tenant": "a"})],
+                skip_unchanged=True,
+            )
+            moved = pipeline.ingest(
+                [FolderSource(path=root, metadata={"tenant": "b"})],
+                skip_unchanged=True,
+            )
+
+        self.assertEqual(0, same.processed_count)
+        self.assertEqual(1, moved.processed_count)
+
+    def test_folder_metadata_is_validated(self):
+        for metadata, message in (
+            ({"source": "x"}, "reserved"),
+            ({"chunk_index": 1}, "reserved"),
+            ({"": "x"}, "non-empty"),
+            ({"tags": ["a"]}, "scalar"),
+        ):
+            with self.subTest(metadata=metadata):
+                with self.assertRaisesRegex(ValueError, message):
+                    FolderSource(path=".", metadata=metadata)
+        self.assertEqual({}, dict(FolderSource(path=".").metadata))
+
+
 class DeletionAndPruneTests(unittest.TestCase):
     def ingest_two_files(self, root):
         root.mkdir()

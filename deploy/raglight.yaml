@@ -1,0 +1,69 @@
+# RAGLight server settings. Secrets come from the environment with ${VAR};
+# any field can also be overridden with RAGLIGHT__SECTION__FIELD.
+pipeline:
+  top_k: 5
+  llm:
+    name: ollama
+    options:
+      model_name: ${RAGLIGHT_CHAT_MODEL:-qwen3.5:4b}
+      api_base: ${OLLAMA_URL:-http://localhost:11434}
+      preload_model: false
+      options:
+        num_predict: 1024     # Cap the answer length: the first defense.
+        reasoning: false      # Thinking models can reason for minutes.
+        client_kwargs: {timeout: 120}
+  embeddings:
+    name: ollama
+    options:
+      model_name: ${RAGLIGHT_EMBEDDING_MODEL:-nomic-embed-text}
+      api_base: ${OLLAMA_URL:-http://localhost:11434}
+  vector_store:
+    name: qdrant
+    options:
+      collection_name: raglight
+      host: ${QDRANT_HOST:-localhost}
+      # Lexical (bm25, hybrid) indexes live in each process: with several
+      # workers or replicas they go stale. Use semantic there.
+      search_type: semantic
+
+agent:
+  enabled: true
+  max_steps: 6
+
+auth:
+  api_keys:
+    # Keys are hashed when loaded; generate one with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+    - name: admin
+      key: ${RAGLIGHT_ADMIN_KEY}
+      roles: [admin]
+    - name: acme
+      key: ${RAGLIGHT_ACME_KEY}
+      scope: {tenant: acme}
+      roles: [query, ingest]
+
+sessions:
+  backend: redis
+  redis_url: ${REDIS_URL:-redis://localhost:6379/0}
+  ttl_seconds: 86400
+  max_history_turns: 10
+
+ingestion:
+  data_dir: /data
+  max_upload_bytes: 52428800
+  max_concurrent_jobs: 1
+
+http:
+  port: 8000
+  workers: 2
+  cors_origins: []
+
+limits:
+  generation_timeout_seconds: 120
+  first_token_timeout_seconds: 60
+  stream_idle_timeout_seconds: 30
+  keepalive_seconds: 15
+  max_concurrent_generations: 8   # Per worker process.
+
+tracing:
+  langfuse: false
