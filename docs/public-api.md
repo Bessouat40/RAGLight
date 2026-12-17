@@ -37,6 +37,19 @@ selections used by registry-backed construction. Reformulation runs only when
 history exists, uses the injected LLM, and records the retrieval query in the
 response metadata.
 
+Async applications, such as a web server, use `agenerate` and `astream`:
+
+```python
+response = await pipeline.agenerate("What is RAGLight?", history=[])
+async for chunk in pipeline.astream("What is RAGLight?", history=[]):
+    print(chunk, end="")
+```
+
+Components are synchronous, so `agenerate` runs `generate` in a worker thread
+of the default executor and `astream` runs the whole `stream` in one worker
+thread, pulling each chunk only when the caller asks for it. The event loop
+stays free while the LLM works; each running request occupies one thread.
+
 ### Scoped retrieval
 
 Classic generation and streaming accept an optional provider-neutral filter:
@@ -68,8 +81,11 @@ validated without importing a provider SDK.
 callers. `MatchNone()` means no documents and never becomes an unrestricted
 query. Query reformulation preserves the supplied filter, and reranking runs
 only over filtered documents. Qdrant and Chroma support these operators in
-semantic mode. BM25 and hybrid modes reject a non-`None` filter until their
-lexical index supports metadata-safe filtering.
+semantic, BM25, and hybrid modes. In BM25 and hybrid modes the lexical side
+evaluates the filter on the metadata stored with each indexed chunk, over the
+whole ranking before the top `k` is cut, so out-of-scope chunks never displace
+in-scope ones. That evaluation is exact: a value of another type (`"1"` versus
+`1`) or a list-valued field never matches.
 
 RAGLight applies a supplied scope but does not decide authorization. A server
 must derive the filter from its authenticated principal and current ACLs; it
@@ -114,6 +130,16 @@ session are serialized; separate sessions do not share a session lock.
 
 `ConversationSession.generate()` and `stream()` accept `retrieval_filter` per
 turn so an application can re-evaluate authorization before every request.
+
+Sessions have the same async entry points, with the same commit rules: an
+`astream` turn is committed only after the caller consumed every chunk, and
+stopping early (`break`, then `aclose()`) leaves the history unchanged.
+
+```python
+response = await session.agenerate("Continue the conversation")
+async for chunk in session.astream("Stream the next answer"):
+    ...
+```
 
 ## Directory ingestion
 
@@ -243,11 +269,12 @@ version. A failed store lookup is reported as an `indexing` failure.
 indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
 safe error messages. Processing and indexing failures are isolated per file.
+`pruned_sources` and `pruned_count` report what `prune=True` removed.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)` and `replace_documents(documents, *, match)` to
-`BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
+`add_documents(documents)`, `replace_documents(documents, *, match)`, and
+`delete_documents(*, match) -> int` to `BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
 limit)` lists at most `limit` stored chunks matching `match`, with the same
 filter semantics as `similarity_search` and no guaranteed order. A store
 missing any of these methods raises `TypeError` even when `replace_on` and
@@ -255,6 +282,41 @@ missing any of these methods raises `TypeError` even when `replace_on` and
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
+
+### Deleting documents
+
+`pipeline.delete(match=...)` removes every stored chunk matching a retrieval
+filter and returns how many were removed. `match` is required; there is no
+"delete everything" shortcut. Matching is exact, as for `replace_on`, and
+`MatchNone()` deletes nothing:
+
+```python
+from raglight.models import Eq
+
+removed = pipeline.delete(match=Eq("source", "knowledge/old-guide.md"))
+```
+
+To keep a folder and the store in sync, pass `prune=True` to `ingest`. After
+each source folder is processed, chunks of files that were ingested under that
+folder and no longer exist on disk are deleted:
+
+```python
+result = pipeline.ingest(
+    [FolderSource(path="./knowledge")],
+    replace_on=["source"],
+    skip_unchanged=True,
+    prune=True,
+)
+print(result.pruned_sources, result.pruned_count)
+```
+
+Pruning compares the stored `source` path with the folder path as spelled in
+this call, so ingest a folder with the same spelling each time. It only
+considers chunks that ingestion created (they carry `chunk_index`); a file
+that still exists is kept even if this call did not process it, for example
+because `recursive=False` or an ignored directory now excludes it. A failed
+deletion is reported as a `pruning` failure for that source; it does not count
+as a discovered entry.
 
 ## Domain models
 
@@ -331,7 +393,7 @@ inherit from a RAGLight base class and need no registration.
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
 | `BrowsableVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `get_documents(*, match=None, limit)` |
-| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)` |
+| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)`, `delete_documents(*, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |
@@ -486,7 +548,8 @@ are numbered too and listed in `ToolObservation.citations`.
 `RAGResponse.sources` holds every distinct chunk in citation order, so
 `sources[n - 1]` is citation `[n]`. The default planner asks the final answer
 to cite `[n]`, and `response.metadata["cited_sources"]` lists the valid
-numbers the answer cites, in ascending order:
+numbers the answer cites, in ascending order. Grouped citations such as
+`[1, 3]` or `[2;1]` count as well:
 
 ```python
 response = agentic.generate("How are refunds approved?")
@@ -570,7 +633,11 @@ history = session.history
 
 Failed turns are not committed. Sessions sharing one configured pipeline never
 share history or a global session lock. Agentic sessions accept the same
-`max_history_turns` window as classic sessions.
+`max_history_turns` window as classic sessions. In async code, use
+`await session.agenerate(...)`: it awaits the pipeline on the running loop, so
+asynchronous tools such as MCP clients keep working, and concurrent turns of
+one session run one after another. Do not interleave it with `generate` on
+the same session from another thread.
 
 ### MCP tools
 

@@ -82,13 +82,29 @@ class VectorStoreAdapter:
         if bm25_path:
             self._bm25.save(bm25_path)
 
-    def _bm25_search(self, question: str, k: int) -> List[Document]:
+    def _bm25_search(
+        self,
+        question: str,
+        k: int,
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> List[Document]:
         if self._bm25_stale:
             self._reset_bm25(self._read_bm25_documents())
             self._bm25_stale = False
-        return [
-            self._bm25.documents[idx] for idx, _score in self._bm25.search(question, k)
-        ]
+        if retrieval_filter is None:
+            return [
+                self._bm25.documents[idx]
+                for idx, _score in self._bm25.search(question, k)
+            ]
+        # The scope is applied to the whole ranking, not to an unscoped top k,
+        # so in-scope chunks are never crowded out by out-of-scope ones.
+        ranking = self._bm25.search(question, len(self._bm25.documents))
+        scoped = (
+            self._bm25.documents[idx]
+            for idx, _score in ranking
+            if matches_metadata(self._bm25.documents[idx].metadata, retrieval_filter)
+        )
+        return [document for _, document in zip(range(k), scoped)]
 
     def _rrf(
         self, ranked_lists: List[List[Document]], k_rrf: int = 60
@@ -117,7 +133,7 @@ class VectorStoreAdapter:
     ) -> List[Document]:
         fetch_k = k * 2
         semantic_docs = self._semantic_search(question, fetch_k, retrieval_filter)
-        bm25_docs = self._bm25_search(question, fetch_k)
+        bm25_docs = self._bm25_search(question, fetch_k, retrieval_filter)
         return self._rrf([semantic_docs, bm25_docs])[:k]
 
     # ------------------------------------------------------------------
@@ -169,26 +185,22 @@ class VectorStoreAdapter:
             if isinstance(retrieval_filter, MatchNone):
                 return []
         if self.search_type == "bm25":
-            if retrieval_filter is not None:
-                raise NotImplementedError(
-                    "retrieval_filter is not supported for BM25 search yet"
-                )
-            return self._bm25_search(question, k)
+            return self._bm25_search(question, k, retrieval_filter)
         elif self.search_type == "hybrid":
-            if retrieval_filter is not None:
-                raise NotImplementedError(
-                    "retrieval_filter is not supported for hybrid search yet"
-                )
             return self._hybrid_search(question, k, retrieval_filter)
         return self._semantic_search(question, k, retrieval_filter, collection_name)
 
 
-def matches_replacement(metadata: Dict[str, Any], match: RetrievalFilter) -> bool:
-    """Compare scalar metadata exactly, without provider array or numeric coercion."""
+def matches_metadata(metadata: Dict[str, Any], match: RetrievalFilter) -> bool:
+    """Compare scalar metadata exactly, without provider array or numeric coercion.
+
+    Used wherever RAGLight evaluates a filter itself (replacement and lexical
+    search): a value of another type never matches, so the check fails closed.
+    """
     if isinstance(match, And):
-        return all(matches_replacement(metadata, child) for child in match.filters)
+        return all(matches_metadata(metadata, child) for child in match.filters)
     if isinstance(match, Or):
-        return any(matches_replacement(metadata, child) for child in match.filters)
+        return any(matches_metadata(metadata, child) for child in match.filters)
     if isinstance(match, (Eq, In)):
         value = metadata.get(match.field)
         candidates = (match.value,) if isinstance(match, Eq) else match.values

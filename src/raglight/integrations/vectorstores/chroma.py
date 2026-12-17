@@ -21,7 +21,7 @@ except ModuleNotFoundError as error:
         feature="Chroma vector store support",
     )
 
-from ._base import VectorStoreAdapter, matches_replacement
+from ._base import VectorStoreAdapter, matches_metadata
 
 
 class ChromaEmbeddingAdapter(EmbeddingFunction):
@@ -120,24 +120,39 @@ class ChromaVectorStore(VectorStoreAdapter):
             self.add_documents(documents)
             return
 
-        candidates = self.collection.get(
-            where=_required_chroma_filter(match), include=["metadatas"]
-        )
-        previous_ids = [
-            chunk_id
-            for chunk_id, metadata in zip(
-                candidates["ids"], candidates["metadatas"] or [], strict=True
-            )
-            if matches_replacement(metadata or {}, match)
-        ]
+        previous_ids = self._matching_ids(match)
         if not previous_ids:
             self.add_documents(documents)
             return
 
-        batch_size = self.client.get_max_batch_size()
         self._add_docs_to_collection(self.collection, documents)
-        for start in range(0, len(previous_ids), batch_size):
-            self.collection.delete(ids=previous_ids[start : start + batch_size])
+        self._delete_ids(previous_ids)
+
+    def delete_documents(self, *, match: RetrievalFilter) -> int:
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            return 0
+        previous_ids = self._matching_ids(match)
+        if previous_ids:
+            self._delete_ids(previous_ids)
+        return len(previous_ids)
+
+    def _matching_ids(self, match: RetrievalFilter) -> List[str]:
+        candidates = self.collection.get(
+            where=_required_chroma_filter(match), include=["metadatas"]
+        )
+        return [
+            chunk_id
+            for chunk_id, metadata in zip(
+                candidates["ids"], candidates["metadatas"] or [], strict=True
+            )
+            if matches_metadata(metadata or {}, match)
+        ]
+
+    def _delete_ids(self, ids: List[str]) -> None:
+        batch_size = self.client.get_max_batch_size()
+        for start in range(0, len(ids), batch_size):
+            self.collection.delete(ids=ids[start : start + batch_size])
         self._invalidate_bm25()
 
     def get_documents(

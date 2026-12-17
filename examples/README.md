@@ -18,8 +18,8 @@ store. All three documents are equally relevant to the query, but only
 The application passes `retrieval_filter` to `generate()`. The agent supplies
 only the query and optional `top_k`; the pipeline applies the application's
 scope to the built-in `retrieve` tool. In a multi-tenant app, derive that scope
-from the authenticated caller's access rights. Chroma and Qdrant support
-metadata filters in semantic mode, not in BM25 or hybrid mode.
+from the authenticated caller's access rights. Chroma and Qdrant apply
+metadata filters in semantic, BM25, and hybrid modes.
 
 ## Classic RAG
 

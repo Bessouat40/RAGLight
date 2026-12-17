@@ -30,8 +30,10 @@ the model-visible tool arguments and supplies it to every built-in retrieval
 invocation.
 
 Integrations translate the tree into native SDK values. Unsupported scoped
-search modes fail closed. BM25 and hybrid retrieval reject scopes until their
-lexical index preserves metadata and can filter candidates before ranking.
+search modes fail closed. BM25 and hybrid retrieval apply the scope to the
+lexical index, which preserves chunk metadata: candidates are filtered over
+the full ranking before the top `k` is taken (amended 2026-12-17; until then
+these modes rejected scopes).
 Authentication and ACL resolution remain application responsibilities.
 
 ## Consequences
@@ -42,8 +44,9 @@ Authentication and ACL resolution remain application responsibilities.
 - A custom adapter may continue serving unrestricted calls, but must update
   its signature and either apply or reject non-`None` scopes.
 - Qdrant and Chroma share executable filter-parity tests.
-- Lexical and hybrid scoped search require a separate metadata-preserving
-  implementation before they are safe for multi-user applications.
+- Lexical and hybrid scoped search filter in Python with exact type matching.
+  Corpus-wide BM25 statistics still include out-of-scope chunks; they affect
+  scores only and never return an out-of-scope chunk.
 
 ## Alternatives considered
 

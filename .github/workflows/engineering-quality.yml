@@ -28,6 +28,8 @@ jobs:
         run: make typecheck
       - name: Check architecture boundaries
         run: make architecture-check
+      - name: Run unit tests
+        run: make test-unit
       - name: Run integration tests
         run: make test-integration
       - name: Run end-to-end tests

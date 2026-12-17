@@ -398,9 +398,17 @@ class AgenticPipeline:
 
 
 def _cited_numbers(answer: str, source_count: int) -> list[int]:
-    """Return the distinct valid ``[n]`` citations in an answer, ascending."""
+    """Return the distinct valid ``[n]`` citations in an answer, ascending.
 
-    numbers = {int(match) for match in re.findall(r"\[(\d+)\]", answer)}
+    Grouped citations such as ``[1, 3]`` or ``[2;1]`` count too: small models
+    often cite several sources at once instead of ``[1][3]``.
+    """
+
+    numbers = {
+        int(number)
+        for group in re.findall(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]", answer)
+        for number in re.split(r"\s*[,;]\s*", group)
+    }
     return sorted(number for number in numbers if 1 <= number <= source_count)
 
 

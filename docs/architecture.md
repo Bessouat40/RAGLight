@@ -134,8 +134,8 @@ Browser-supplied filter trees are not authorization decisions.
 Qdrant and Chroma translate the shared tree inside their integration
 boundaries. A custom vector store that receives a non-`None` scope must apply
 it or raise; silently ignoring it violates the `VectorStore` contract. BM25
-and hybrid modes currently reject scoped retrieval because their lexical index
-does not yet retain enough metadata to enforce the same constraint safely.
+and hybrid modes apply the scope to the lexical index themselves, using the
+metadata stored with each indexed chunk and exact, fail-closed matching.
 
 The v3 agentic runtime, API server, CLI, and UI were removed during the v4
 break. The current agentic runtime was rebuilt on v4 boundaries; future

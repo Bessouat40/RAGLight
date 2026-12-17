@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from raglight.integrations.chroma import ChromaVectorStore
-from raglight.models import Document, Eq, MatchNone
+from raglight.models import And, Document, Eq, In, MatchNone
 from raglight.integrations.vectorstores.bm25_index import BM25Index
 
 
@@ -113,14 +113,55 @@ class TestBM25SearchMode(unittest.TestCase):
         vs.similarity_search("some text", k=1)
         vs._query_collection.assert_not_called()
 
-    def test_bm25_rejects_scoped_retrieval_until_its_index_preserves_metadata(self):
+    def test_bm25_applies_the_scope_to_lexical_results(self):
         vs = _make_chroma("bm25")
+        alice = Document("cat sat on the mat", {"owner_id": "alice"})
+        bob = Document("cat sat on the mat again", {"owner_id": "bob"})
+        unowned = Document("cat on a mat")
+        vs._bm25.add_documents([bob, unowned, alice])
 
-        with self.assertRaisesRegex(NotImplementedError, "BM25"):
-            vs.similarity_search(
-                "query",
-                retrieval_filter=Eq("owner_id", "alice"),
-            )
+        results = vs.similarity_search(
+            "cat mat", k=5, retrieval_filter=Eq("owner_id", "alice")
+        )
+
+        self.assertEqual([alice], results)
+
+    def test_bm25_scope_looks_past_the_unscoped_top_k(self):
+        vs = _make_chroma("bm25")
+        others = [
+            Document(f"cat mat cat mat {i}", {"owner_id": "bob"}) for i in range(5)
+        ]
+        alice = Document("a cat", {"owner_id": "alice"})
+        vs._bm25.add_documents([*others, alice])
+
+        results = vs.similarity_search(
+            "cat mat", k=1, retrieval_filter=Eq("owner_id", "alice")
+        )
+
+        self.assertEqual([alice], results)
+
+    def test_bm25_scope_supports_compound_filters(self):
+        vs = _make_chroma("bm25")
+        kept = Document("cat", {"owner_id": "alice", "kind": "note"})
+        wrong_kind = Document("cat", {"owner_id": "alice", "kind": "draft"})
+        wrong_owner = Document("cat", {"owner_id": "carol", "kind": "note"})
+        vs._bm25.add_documents([kept, wrong_kind, wrong_owner])
+
+        results = vs.similarity_search(
+            "cat",
+            k=5,
+            retrieval_filter=And(In("owner_id", ("alice", "bob")), Eq("kind", "note")),
+        )
+
+        self.assertEqual([kept], results)
+
+    def test_bm25_scope_never_matches_on_a_different_value_type(self):
+        vs = _make_chroma("bm25")
+        vs._bm25.add_documents([Document("cat", {"tenant": "1"})])
+
+        self.assertEqual(
+            [], vs.similarity_search("cat", retrieval_filter=Eq("tenant", 1))
+        )
 
 
 class TestHybridSearchMode(unittest.TestCase):
@@ -164,14 +205,18 @@ class TestHybridSearchMode(unittest.TestCase):
         results = vs.similarity_search("shared", k=5)
         self.assertEqual([shared_doc, same_text_other_source], results)
 
-    def test_hybrid_rejects_scope_instead_of_merging_unfiltered_bm25_results(self):
+    def test_hybrid_scopes_both_the_semantic_and_the_lexical_side(self):
         vs = _make_chroma("hybrid")
+        alice = Document("cat sat on the mat", {"owner_id": "alice"})
+        bob = Document("cat sat on the mat too", {"owner_id": "bob"})
+        vs._bm25.add_documents([bob, alice])
+        vs._query_collection = MagicMock(return_value=[alice])
+        scope = Eq("owner_id", "alice")
 
-        with self.assertRaisesRegex(NotImplementedError, "hybrid"):
-            vs.similarity_search(
-                "query",
-                retrieval_filter=Eq("owner_id", "alice"),
-            )
+        results = vs.similarity_search("cat mat", k=5, retrieval_filter=scope)
+
+        self.assertEqual([alice], results)
+        self.assertIsNotNone(vs._query_collection.call_args.args[3])
 
     def test_match_none_short_circuits_every_search_mode(self):
         for search_type in ("semantic", "bm25", "hybrid"):

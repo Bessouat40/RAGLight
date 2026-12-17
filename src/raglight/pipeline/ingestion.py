@@ -37,6 +37,7 @@ def ingest_folders(
     processors: DocumentProcessorRegistry | None,
     replace_on: Sequence[str] | None = None,
     skip_unchanged: bool = False,
+    prune: bool = False,
 ) -> IngestionResult:
     """Discover, process, and persist files in deterministic order."""
 
@@ -47,7 +48,7 @@ def ingest_folders(
     if not isinstance(vector_store, IngestionVectorStore):
         raise TypeError(
             "directory ingestion requires a vector store with add_documents, "
-            "replace_documents, and get_documents"
+            "replace_documents, get_documents, and delete_documents"
         )
 
     replace_fields: tuple[str, ...] = ()
@@ -70,6 +71,8 @@ def ingest_folders(
     skipped: list[IngestionSkip] = []
     failures: list[IngestionFailure] = []
     claimed_identities: dict[Identity, str] = {}
+    pruned_sources: list[str] = []
+    pruned_count = 0
 
     for source, root in validated_sources:
         discovered, discovery_failures = _discover_files(root, source)
@@ -165,13 +168,83 @@ def ingest_folders(
             processed_count += 1
             indexed_count += len(chunks)
 
+        if prune:
+            sources_removed, chunks_removed, prune_failures = _prune_deleted_files(
+                root, vector_store
+            )
+            pruned_sources.extend(sources_removed)
+            pruned_count += chunks_removed
+            failures.extend(prune_failures)
+
     return IngestionResult(
         discovered_count=discovered_count,
         processed_count=processed_count,
         indexed_count=indexed_count,
         skipped=tuple(skipped),
         failures=tuple(failures),
+        pruned_sources=tuple(pruned_sources),
+        pruned_count=pruned_count,
     )
+
+
+_PRUNE_PAGE_SIZE = 64
+
+
+def _prune_deleted_files(
+    root: Path, vector_store: IngestionVectorStore
+) -> tuple[list[str], int, list[IngestionFailure]]:
+    """Delete chunks of ingested files under ``root`` that no longer exist.
+
+    Every ingested file has exactly one ``chunk_index`` 0 chunk per version,
+    so listing those enumerates stored files without scanning every chunk.
+    The listing has no offset: deleted files drop out of the next page, and
+    the page grows only when a full page holds nothing new to prune.
+    """
+
+    removed: list[str] = []
+    removed_count = 0
+    failures: list[IngestionFailure] = []
+    attempted: set[str] = set()
+    limit = _PRUNE_PAGE_SIZE
+    while True:
+        try:
+            heads = vector_store.get_documents(match=Eq("chunk_index", 0), limit=limit)
+        except Exception as error:
+            failures.append(
+                IngestionFailure(
+                    path=str(root), stage="pruning", error=_error_message(error)
+                )
+            )
+            break
+        stale = sorted(
+            {
+                source
+                for head in heads
+                if isinstance(source := head.metadata.get("source"), str)
+                and source not in attempted
+                and Path(source).is_relative_to(root)
+                and not Path(source).exists()
+            }
+        )
+        for source in stale:
+            attempted.add(source)
+            try:
+                removed_count += vector_store.delete_documents(
+                    match=Eq("source", source)
+                )
+            except Exception as error:
+                failures.append(
+                    IngestionFailure(
+                        path=source, stage="pruning", error=_error_message(error)
+                    )
+                )
+                continue
+            removed.append(source)
+        if len(heads) < limit:
+            break
+        if not stale:
+            limit *= 2
+    return removed, removed_count, failures
 
 
 def _validated_root(path: Path | str) -> Path:

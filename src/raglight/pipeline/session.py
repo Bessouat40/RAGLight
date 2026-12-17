@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from threading import RLock
 from typing import Protocol
 from uuid import uuid4
 
 from ..models import RAGResponse, RetrievalFilter
+from ._async import iterate_in_thread
 from ..models.history import (
     DEFAULT_MAX_HISTORY_TURNS,
     recent_history,
@@ -136,6 +138,29 @@ class ConversationSession:
                 self._commit(normalized_question, "".join(chunks))
 
         return completed_stream()
+
+    async def agenerate(
+        self,
+        question: str,
+        *,
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> RAGResponse:
+        """Run ``generate`` in a worker thread and commit the completed turn."""
+
+        return await asyncio.to_thread(
+            self.generate, question, retrieval_filter=retrieval_filter
+        )
+
+    def astream(
+        self,
+        question: str,
+        *,
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> AsyncIterator[str]:
+        """Yield answer chunks to ``async for``; commit only a completed stream."""
+
+        stream = self.stream(question, retrieval_filter=retrieval_filter)
+        return iterate_in_thread(lambda: stream)
 
     def _commit(self, question: str, answer: str) -> None:
         self._history.extend(

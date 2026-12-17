@@ -60,7 +60,7 @@ class IngestionFailure:
     """Describe a per-file failure without discarding successful files."""
 
     path: str
-    stage: Literal["discovery", "processing", "indexing"]
+    stage: Literal["discovery", "processing", "indexing", "pruning"]
     error: str
 
     def to_dict(self) -> dict[str, str]:
@@ -78,12 +78,25 @@ class IngestionResult:
     indexed_count: int
     skipped: tuple[IngestionSkip, ...] = field(default_factory=tuple)
     failures: tuple[IngestionFailure, ...] = field(default_factory=tuple)
+    pruned_sources: tuple[str, ...] = field(default_factory=tuple)
+    pruned_count: int = 0
 
     def __post_init__(self) -> None:
-        counts = (self.discovered_count, self.processed_count, self.indexed_count)
+        counts = (
+            self.discovered_count,
+            self.processed_count,
+            self.indexed_count,
+            self.pruned_count,
+        )
         if any(count < 0 for count in counts):
             raise ValueError("ingestion counts must be non-negative")
-        classified_count = self.processed_count + self.skipped_count + self.failed_count
+        # Pruning failures concern stored sources, not discovered entries.
+        discovered_failures = sum(
+            failure.stage != "pruning" for failure in self.failures
+        )
+        classified_count = (
+            self.processed_count + self.skipped_count + discovered_failures
+        )
         if self.discovered_count != classified_count:
             raise ValueError(
                 "discovered_count must equal processed, skipped, and failed entries"
@@ -118,4 +131,6 @@ class IngestionResult:
             "failed_count": self.failed_count,
             "skipped": [entry.to_dict() for entry in self.skipped],
             "failures": [failure.to_dict() for failure in self.failures],
+            "pruned_count": self.pruned_count,
+            "pruned_sources": list(self.pruned_sources),
         }

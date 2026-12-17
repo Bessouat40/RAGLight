@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from threading import RLock
 from typing import Protocol
@@ -17,6 +18,14 @@ from ..models.history import (
 
 class _AgenticSessionPipeline(Protocol):
     def generate(
+        self,
+        question: str,
+        *,
+        history: Sequence[Mapping[str, str]] = (),
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> RAGResponse: ...
+
+    async def agenerate(
         self,
         question: str,
         *,
@@ -44,6 +53,7 @@ class AgenticSession:
         self._history = [self._normalize_message(message) for message in history]
         self._max_history_turns = validate_max_history_turns(max_history_turns)
         self._lock = RLock()
+        self._async_lock = asyncio.Lock()
 
     @property
     def session_id(self) -> str:
@@ -85,6 +95,39 @@ class AgenticSession:
                     {"role": "assistant", "content": response.answer},
                 )
             )
+            return response
+
+    async def agenerate(
+        self,
+        question: str,
+        *,
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> RAGResponse:
+        """Await the pipeline on the running loop and commit the completed turn.
+
+        Concurrent ``agenerate`` calls on one session run one after another.
+        Do not interleave them with ``generate`` from another thread.
+        """
+
+        normalized = question.strip()
+        if not normalized:
+            raise ValueError("question must not be empty")
+        async with self._async_lock:
+            with self._lock:
+                history = self._sent_history()
+            if retrieval_filter is None:
+                response = await self._pipeline.agenerate(normalized, history=history)
+            else:
+                response = await self._pipeline.agenerate(
+                    normalized, history=history, retrieval_filter=retrieval_filter
+                )
+            with self._lock:
+                self._history.extend(
+                    (
+                        {"role": "user", "content": normalized},
+                        {"role": "assistant", "content": response.answer},
+                    )
+                )
             return response
 
     def _sent_history(self) -> list[dict[str, str]]:

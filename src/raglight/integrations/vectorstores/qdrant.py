@@ -8,7 +8,7 @@ from typing_extensions import override
 from ...contracts import EmbeddingModel
 from ...models import And, Document, Eq, In, MatchNone, Or, RetrievalFilter
 from ...models.retrieval_filter import normalize_retrieval_filter
-from ._base import VectorStoreAdapter, matches_replacement
+from ._base import VectorStoreAdapter, matches_metadata
 
 if TYPE_CHECKING:
     from qdrant_client.models import Filter, Record
@@ -153,19 +153,34 @@ class QdrantVectorStore(VectorStoreAdapter):
             self.add_documents(documents)
             return
 
-        previous_ids = [
-            record.id
-            for record in self._scroll(_to_qdrant_filter(match, literal_fields=True))
-            if matches_replacement(record.payload or {}, match)
-        ]
+        previous_ids = self._matching_ids(match)
         if not previous_ids:
             self.add_documents(documents)
             return
 
         self._add_to_collection(self.collection_name, documents)
+        self._delete_ids(previous_ids)
+
+    def delete_documents(self, *, match: RetrievalFilter) -> int:
+        match = normalize_retrieval_filter(match)
+        if isinstance(match, MatchNone):
+            return 0
+        previous_ids = self._matching_ids(match)
+        if previous_ids:
+            self._delete_ids(previous_ids)
+        return len(previous_ids)
+
+    def _matching_ids(self, match: RetrievalFilter) -> List[Any]:
+        return [
+            record.id
+            for record in self._scroll(_to_qdrant_filter(match, literal_fields=True))
+            if matches_metadata(record.payload or {}, match)
+        ]
+
+    def _delete_ids(self, ids: List[Any]) -> None:
         self.client.delete(
             collection_name=self.collection_name,
-            points_selector=previous_ids,
+            points_selector=ids,
             wait=True,
         )
         self._invalidate_bm25()

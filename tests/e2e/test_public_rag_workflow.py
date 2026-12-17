@@ -63,6 +63,17 @@ class InMemoryIngestionStore:
     def get_documents(self, *, match=None, limit):
         return []
 
+    def delete_documents(self, *, match):
+        assert isinstance(match, Eq)
+        kept = [
+            document
+            for document in self.documents
+            if document.metadata.get(match.field) != match.value
+        ]
+        deleted = len(self.documents) - len(kept)
+        self.documents[:] = kept
+        return deleted
+
     def replace_documents(self, documents, *, match):
         assert isinstance(match, Eq)
         self.documents[:] = [

@@ -109,7 +109,9 @@ print(response.events)
 structured execution `events`, per-stage `timings`, `metadata`, and `trace_id`
 can be consumed directly or converted into transport-friendly values with
 `response.to_dict()`. Streaming continues to yield text chunks through
-`pipeline.stream(...)`.
+`pipeline.stream(...)`. Async applications use `await pipeline.agenerate(...)`
+and `async for chunk in pipeline.astream(...)`; sessions offer the same
+methods.
 
 Use provider-neutral filters when retrieval must stay inside an application
 scope. Qdrant and Chroma translate the same filter tree at their integration
@@ -252,7 +254,9 @@ for a local Ollama and Chroma example.
 
 To reindex without retaining old chunks at the same path, pass
 `replace_on=["source"]`. Add `skip_unchanged=True` to skip files that have not
-changed since they were last indexed. For a composite identity, use the names
+changed since they were last indexed, and `prune=True` to delete the chunks of
+files removed from the folder. `pipeline.delete(match=Eq("source", path))`
+deletes chunks directly. For a composite identity, use the names
 of metadata fields supplied by your processor; see the
 [ingestion API](docs/public-api.md#directory-ingestion).
 
