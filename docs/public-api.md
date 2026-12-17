@@ -253,6 +253,14 @@ Replacement is not transactional: a failure after writing can leave duplicates. 
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
 text and does not support double quotes in replacement field names.
 
+`FolderSource(metadata={...})` stamps fixed values on every chunk of that
+folder, for example `{"tenant": "acme"}` so that a scoped retrieval finds
+them. These values override any the processor supplies, so a document cannot
+claim another tenant through its own metadata. They are part of the
+`content_hash`, so changing them reprocesses files even with
+`skip_unchanged=True`. Keys must be non-empty strings other than `source`,
+`content_hash`, and `chunk_index`; values must be scalars.
+
 Every chunk also receives two more metadata fields, which override values
 supplied by the processor, like `source`. `chunk_index` is the chunk's 0-based
 position in the processor output; agents use it to read a document in order.
