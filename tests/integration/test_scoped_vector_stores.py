@@ -341,6 +341,78 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                     sorted(d.page_content for d in found),
                 )
 
+    def test_documents_can_be_deleted_and_deleted_files_pruned(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                text = Path(file_path).read_text(encoding="utf-8")
+                return {"chunks": [Document(line) for line in text.splitlines()]}
+
+        class UnusedLLM:
+            def generate(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+            def generate_streaming(self, input):
+                raise AssertionError("ingestion must not call the LLM")
+
+        for provider in (ChromaVectorStore, QdrantVectorStore):
+            with (
+                self.subTest(provider=provider.__name__),
+                tempfile.TemporaryDirectory() as directory,
+                ExitStack() as cleanup,
+            ):
+                root = Path(directory)
+                store = provider(
+                    collection_name="deletion_test",
+                    embeddings_model=ConstantEmbeddings(),
+                    persist_directory=str(root / "store"),
+                    search_type="bm25",
+                )
+                if isinstance(store, QdrantVectorStore):
+                    cleanup.callback(store.client.close)
+                registries = IntegrationRegistry("document processor")
+                registries.register("txt", Processor)
+                pipeline = RAGPipeline(
+                    llm=UnusedLLM(),
+                    embeddings=ConstantEmbeddings(),
+                    vector_store=store,
+                    document_processors=registries,
+                )
+                store.add_documents(
+                    [
+                        Document("typed one", {"tenant": 1}),
+                        Document("typed text", {"tenant": "1"}),
+                    ]
+                )
+                self.assertEqual(0, store.delete_documents(match=MatchNone()))
+                self.assertEqual(1, pipeline.delete(match=Eq("tenant", 1)))
+                self.assertEqual(
+                    ["typed text"],
+                    [d.page_content for d in store.similarity_search("typed", k=5)],
+                )
+
+                files = root / "files"
+                files.mkdir()
+                (files / "kept.txt").write_text("kept a\nkept b", encoding="utf-8")
+                gone = files / "gone.txt"
+                gone.write_text("gone a\ngone b\ngone c", encoding="utf-8")
+                source = FolderSource(path=files)
+                pipeline.ingest([source])
+                gone.unlink()
+
+                result = pipeline.ingest([source], replace_on=["source"], prune=True)
+
+                self.assertEqual((str(gone),), result.pruned_sources)
+                self.assertEqual(3, result.pruned_count)
+                self.assertEqual(
+                    [], store.get_documents(match=Eq("source", str(gone)), limit=5)
+                )
+                self.assertEqual(
+                    ["kept a", "kept b", "typed text"],
+                    sorted(
+                        d.page_content for d in store.similarity_search("a b", k=10)
+                    ),
+                )
+
     def test_qdrant_and_chroma_apply_the_same_filter_semantics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

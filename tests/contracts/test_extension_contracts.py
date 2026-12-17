@@ -65,6 +65,11 @@ class CustomIngestionVectorStore(CustomVectorStore):
     ) -> list[Document]:
         return list(getattr(self, "documents", []))[:limit]
 
+    def delete_documents(self, *, match: RetrievalFilter) -> int:
+        deleted = len(getattr(self, "documents", []))
+        self.documents = []
+        return deleted
+
 
 class CustomReranker:
     def rerank(

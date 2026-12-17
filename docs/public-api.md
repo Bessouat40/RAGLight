@@ -246,11 +246,12 @@ version. A failed store lookup is reported as an `indexing` failure.
 indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
 safe error messages. Processing and indexing failures are isolated per file.
+`pruned_sources` and `pruned_count` report what `prune=True` removed.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)` and `replace_documents(documents, *, match)` to
-`BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
+`add_documents(documents)`, `replace_documents(documents, *, match)`, and
+`delete_documents(*, match) -> int` to `BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
 limit)` lists at most `limit` stored chunks matching `match`, with the same
 filter semantics as `similarity_search` and no guaranteed order. A store
 missing any of these methods raises `TypeError` even when `replace_on` and
@@ -258,6 +259,41 @@ missing any of these methods raises `TypeError` even when `replace_on` and
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
+
+### Deleting documents
+
+`pipeline.delete(match=...)` removes every stored chunk matching a retrieval
+filter and returns how many were removed. `match` is required; there is no
+"delete everything" shortcut. Matching is exact, as for `replace_on`, and
+`MatchNone()` deletes nothing:
+
+```python
+from raglight.models import Eq
+
+removed = pipeline.delete(match=Eq("source", "knowledge/old-guide.md"))
+```
+
+To keep a folder and the store in sync, pass `prune=True` to `ingest`. After
+each source folder is processed, chunks of files that were ingested under that
+folder and no longer exist on disk are deleted:
+
+```python
+result = pipeline.ingest(
+    [FolderSource(path="./knowledge")],
+    replace_on=["source"],
+    skip_unchanged=True,
+    prune=True,
+)
+print(result.pruned_sources, result.pruned_count)
+```
+
+Pruning compares the stored `source` path with the folder path as spelled in
+this call, so ingest a folder with the same spelling each time. It only
+considers chunks that ingestion created (they carry `chunk_index`); a file
+that still exists is kept even if this call did not process it, for example
+because `recursive=False` or an ignored directory now excludes it. A failed
+deletion is reported as a `pruning` failure for that source; it does not count
+as a discovered entry.
 
 ## Domain models
 
@@ -334,7 +370,7 @@ inherit from a RAGLight base class and need no registration.
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
 | `BrowsableVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `get_documents(*, match=None, limit)` |
-| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)` |
+| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)`, `delete_documents(*, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |

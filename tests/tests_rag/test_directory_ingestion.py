@@ -60,11 +60,19 @@ class RecordingStore:
         self.lookups.append(match)
         return [d for d in self.documents if matches(d.metadata, match)][:limit]
 
+    def delete_documents(self, *, match):
+        kept = [d for d in self.documents if not matches(d.metadata, match)]
+        deleted = len(self.documents) - len(kept)
+        self.documents = kept
+        return deleted
+
     def similarity_search(self, question, k=5):
         return self.documents[:k]
 
 
 def matches(metadata, match):
+    if match is None:
+        return True
     if isinstance(match, And):
         return all(matches(metadata, child) for child in match.filters)
     if isinstance(match, Or):
@@ -517,6 +525,8 @@ class DirectoryIngestionTests(unittest.TestCase):
                 "failed_count": 2,
                 "skipped": [],
                 "failures": [failure.to_dict() for failure in result.failures],
+                "pruned_count": 0,
+                "pruned_sources": [],
             },
             result.to_dict(),
         )
@@ -591,6 +601,147 @@ class DirectoryIngestionTests(unittest.TestCase):
                 build_pipeline(
                     ReadOnlyStore(), processor_registry(txt=RecordingProcessor())
                 ).ingest([FolderSource(path=root)])
+
+
+class DeletionAndPruneTests(unittest.TestCase):
+    def ingest_two_files(self, root):
+        root.mkdir()
+        (root / "a.txt").write_text("alpha", encoding="utf-8")
+        (root / "b.txt").write_text("beta", encoding="utf-8")
+        store = RecordingStore()
+        pipeline = build_pipeline(store, processor_registry(txt=RecordingProcessor()))
+        pipeline.ingest([FolderSource(path=root)])
+        return store, pipeline
+
+    def test_delete_removes_matching_chunks_and_returns_their_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            store, pipeline = self.ingest_two_files(root)
+
+            deleted = pipeline.delete(match=Eq("source", str(root / "a.txt")))
+
+        self.assertEqual(1, deleted)
+        self.assertEqual(["beta"], [d.page_content for d in store.documents])
+
+    def test_delete_requires_a_filter_and_a_store_that_can_delete(self):
+        pipeline = build_pipeline(RecordingStore())
+        with self.assertRaisesRegex(TypeError, "match"):
+            pipeline.delete(match=None)
+
+        class SearchOnlyStore:
+            def similarity_search(self, question, k=5):
+                return []
+
+        with self.assertRaisesRegex(TypeError, "delete_documents"):
+            build_pipeline(SearchOnlyStore()).delete(match=Eq("source", "x"))
+
+    def test_prune_removes_chunks_of_files_deleted_from_the_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            store, pipeline = self.ingest_two_files(root)
+            outside = str(Path(directory) / "elsewhere" / "gone.txt")
+            store.add_documents(
+                [
+                    Document("outside", {"source": outside, "chunk_index": 0}),
+                    Document("manual", {"source": str(root / "manual.txt")}),
+                ]
+            )
+            (root / "b.txt").unlink()
+
+            result = pipeline.ingest([FolderSource(path=root)], prune=True)
+
+        self.assertEqual((str(root / "b.txt"),), result.pruned_sources)
+        self.assertEqual(1, result.pruned_count)
+        self.assertEqual(
+            {"alpha", "outside", "manual"},
+            {d.page_content for d in store.documents},
+        )
+        self.assertEqual([str(root / "b.txt")], result.to_dict()["pruned_sources"])
+
+    def test_without_prune_chunks_of_deleted_files_are_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            store, pipeline = self.ingest_two_files(root)
+            (root / "b.txt").unlink()
+
+            result = pipeline.ingest([FolderSource(path=root)])
+
+        self.assertEqual((), result.pruned_sources)
+        self.assertIn("beta", [d.page_content for d in store.documents])
+
+    def test_prune_keeps_files_that_exist_but_were_not_ingested_this_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            root.mkdir()
+            nested = root / "nested"
+            nested.mkdir()
+            (nested / "kept.txt").write_text("nested", encoding="utf-8")
+            store = RecordingStore()
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+            pipeline.ingest([FolderSource(path=root)])
+
+            result = pipeline.ingest(
+                [FolderSource(path=root, recursive=False)], prune=True
+            )
+
+        self.assertEqual((), result.pruned_sources)
+        self.assertEqual(["nested"], [d.page_content for d in store.documents])
+
+    def test_prune_finds_every_deleted_file_beyond_one_listing_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            root.mkdir()
+            store = RecordingStore()
+            store.documents = [
+                Document(
+                    f"gone {i}", {"source": str(root / f"{i}.txt"), "chunk_index": c}
+                )
+                for i in range(150)
+                for c in range(2)
+            ]
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest([FolderSource(path=root)], prune=True)
+
+        self.assertEqual(150, len(result.pruned_sources))
+        self.assertEqual(300, result.pruned_count)
+        self.assertEqual([], store.documents)
+
+    def test_prune_failures_are_reported_without_losing_the_ingestion(self):
+        class FailingDeleteStore(RecordingStore):
+            def delete_documents(self, *, match):
+                raise RuntimeError("delete refused")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "docs"
+            root.mkdir()
+            (root / "a.txt").write_text("alpha", encoding="utf-8")
+            store = FailingDeleteStore()
+            store.documents = [
+                Document("gone", {"source": str(root / "gone.txt"), "chunk_index": 0})
+            ]
+            pipeline = build_pipeline(
+                store, processor_registry(txt=RecordingProcessor())
+            )
+
+            result = pipeline.ingest([FolderSource(path=root)], prune=True)
+
+        self.assertEqual(1, result.indexed_count)
+        self.assertEqual(
+            (
+                IngestionFailure(
+                    path=str(root / "gone.txt"),
+                    stage="pruning",
+                    error="delete refused",
+                ),
+            ),
+            result.failures,
+        )
+        self.assertEqual((), result.pruned_sources)
 
 
 if __name__ == "__main__":

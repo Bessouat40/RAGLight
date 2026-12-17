@@ -252,7 +252,9 @@ for a local Ollama and Chroma example.
 
 To reindex without retaining old chunks at the same path, pass
 `replace_on=["source"]`. Add `skip_unchanged=True` to skip files that have not
-changed since they were last indexed. For a composite identity, use the names
+changed since they were last indexed, and `prune=True` to delete the chunks of
+files removed from the folder. `pipeline.delete(match=Eq("source", path))`
+deletes chunks directly. For a composite identity, use the names
 of metadata fields supplied by your processor; see the
 [ingestion API](docs/public-api.md#directory-ingestion).
 

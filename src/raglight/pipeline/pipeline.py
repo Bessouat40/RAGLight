@@ -9,7 +9,14 @@ from typing import Any
 from uuid import uuid4
 
 from ..models.history import DEFAULT_MAX_HISTORY_TURNS
-from ..contracts import EmbeddingModel, LLM, Reranker, Tracer, VectorStore
+from ..contracts import (
+    EmbeddingModel,
+    IngestionVectorStore,
+    LLM,
+    Reranker,
+    Tracer,
+    VectorStore,
+)
 from ..models import (
     Document,
     ExecutionEvent,
@@ -18,7 +25,14 @@ from ..models import (
     RAGResponse,
     RetrievalFilter,
 )
-from ..models.retrieval_filter import MatchNone, normalize_retrieval_filter
+from ..models.retrieval_filter import (
+    And,
+    Eq,
+    In,
+    MatchNone,
+    Or,
+    normalize_retrieval_filter,
+)
 from ..registry import IntegrationRegistries
 
 from .config import PipelineConfig
@@ -137,8 +151,13 @@ class RAGPipeline:
         *,
         replace_on: Sequence[str] | None = None,
         skip_unchanged: bool = False,
+        prune: bool = False,
     ) -> IngestionResult:
-        """Index directory files, optionally replacing chunks with matching metadata."""
+        """Index directory files, optionally replacing chunks with matching metadata.
+
+        With ``prune``, chunks of files that were ingested under a source folder
+        and no longer exist on disk are deleted after that folder is processed.
+        """
 
         return ingest_folders(
             sources,
@@ -146,7 +165,20 @@ class RAGPipeline:
             processors=self._document_processors,
             replace_on=replace_on,
             skip_unchanged=skip_unchanged,
+            prune=prune,
         )
+
+    def delete(self, *, match: RetrievalFilter) -> int:
+        """Delete every stored chunk matching ``match`` and return how many.
+
+        ``match`` is required: there is no "delete everything" shortcut.
+        """
+
+        if not isinstance(match, (Eq, In, And, Or, MatchNone)):
+            raise TypeError("match must be a RetrievalFilter such as Eq('source', ...)")
+        if not isinstance(self._vector_store, IngestionVectorStore):
+            raise TypeError("deletion requires a vector store with delete_documents")
+        return self._vector_store.delete_documents(match=match)
 
     def generate(
         self,

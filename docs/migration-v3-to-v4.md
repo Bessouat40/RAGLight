@@ -285,8 +285,10 @@ reindexing the same path, pass `replace_on=["source"]`. For a custom identity,
 populate those fields in `Document.metadata` and pass their names instead.
 To skip files whose content and chunk settings are unchanged, also pass
 `skip_unchanged=True`. Custom stores used for ingestion must implement
-`get_documents` from `BrowsableVectorStore`, plus `add_documents` and
-`replace_documents` on `IngestionVectorStore`. Retrieval-only stores are
+`get_documents` from `BrowsableVectorStore`, plus `add_documents`,
+`replace_documents`, and `delete_documents` (returning the number of deleted
+chunks) on `IngestionVectorStore`. Pass `prune=True` to `ingest` to delete
+chunks of files removed from a folder, or call `pipeline.delete(match=...)`. Retrieval-only stores are
 unchanged; with them, agents only get the `retrieve` tool.
 
 ## Compatibility

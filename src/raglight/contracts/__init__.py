@@ -80,7 +80,7 @@ class BrowsableVectorStore(VectorStore, Protocol):
 
 @runtime_checkable
 class IngestionVectorStore(BrowsableVectorStore, Protocol):
-    """List, retrieve, add, and replace processed document chunks."""
+    """List, retrieve, add, replace, and delete processed document chunks."""
 
     def add_documents(self, documents: list[Document]) -> None:
         """Persist document chunks for subsequent retrieval."""
@@ -91,6 +91,15 @@ class IngestionVectorStore(BrowsableVectorStore, Protocol):
         self, documents: list[Document], *, match: RetrievalFilter
     ) -> None:
         """Insert all new chunks, then remove only pre-existing chunks matching ``match``."""
+
+        ...
+
+    def delete_documents(self, *, match: RetrievalFilter) -> int:
+        """Remove every stored chunk matching ``match`` and return how many.
+
+        ``match`` has the same exact semantics as for ``replace_documents``;
+        ``MatchNone`` deletes nothing.
+        """
 
         ...
 

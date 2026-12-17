@@ -46,6 +46,17 @@ class InMemoryStore:
     def get_documents(self, *, match=None, limit):
         return []
 
+    def delete_documents(self, *, match):
+        assert isinstance(match, Eq)
+        kept = [
+            document
+            for document in self.documents
+            if document.metadata.get(match.field) != match.value
+        ]
+        deleted = len(self.documents) - len(kept)
+        self.documents[:] = kept
+        return deleted
+
     def similarity_search(self, question, k=5):
         matches = [
             document
