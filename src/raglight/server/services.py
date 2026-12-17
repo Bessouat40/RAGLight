@@ -9,6 +9,8 @@ from ..pipeline import RAGPipeline
 from ..registry import IntegrationRegistries
 from .app import Services
 from .auth import build_authenticator
+from .documents import DocumentService
+from .jobs import JobStore, MemoryJobStore, RedisJobStore
 from .sessions import MemorySessionStore, RedisSessionStore, SessionStore
 from .settings import ServerSettings
 
@@ -84,7 +86,19 @@ def build_services(
         vector_store=vector_store,
         sessions=build_session_store(settings),
         authenticator=authenticator,
+        documents=DocumentService(
+            settings.ingestion, classic, build_job_store(settings)
+        ),
     )
+
+
+def build_job_store(settings: ServerSettings) -> JobStore:
+    """Jobs live where sessions live, so every replica can report them."""
+
+    if settings.sessions.backend == "redis":
+        assert settings.sessions.redis_url is not None
+        return RedisJobStore.from_url(settings.sessions.redis_url)
+    return MemoryJobStore()
 
 
 def build_session_store(settings: ServerSettings) -> SessionStore:

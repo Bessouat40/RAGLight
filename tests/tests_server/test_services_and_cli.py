@@ -15,6 +15,7 @@ from unittest.mock import patch
 from raglight.cli import main
 from raglight.integrations import IntegrationRegistry
 from raglight.registry import IntegrationRegistries
+from raglight.server.jobs import MemoryJobStore, RedisJobStore
 from raglight.server.logs import JsonFormatter
 from raglight.server.services import build_services
 from raglight.server.sessions import MemorySessionStore, RedisSessionStore
@@ -95,6 +96,7 @@ class BuildServicesTests(unittest.TestCase):
         self.assertEqual({"collection_name": "c"}, services.vector_store.options)
         self.assertEqual(3, services.agentic._top_k)
         self.assertIsInstance(services.sessions, MemorySessionStore)
+        self.assertIsInstance(services.documents.jobs, MemoryJobStore)
 
     def test_the_agent_can_be_disabled_and_sessions_moved_to_redis(self):
         services = build_services(
@@ -107,6 +109,7 @@ class BuildServicesTests(unittest.TestCase):
 
         self.assertIsNone(services.agentic)
         self.assertIsInstance(services.sessions, RedisSessionStore)
+        self.assertIsInstance(services.documents.jobs, RedisJobStore)
 
     def test_missing_components_are_named(self):
         incomplete = ServerSettings.from_mapping(

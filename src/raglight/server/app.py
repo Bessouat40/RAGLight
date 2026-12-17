@@ -20,7 +20,7 @@ from time import perf_counter
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, File, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import (
@@ -501,6 +501,91 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.post("/v1/documents", status_code=202, tags=["documents"])
+    async def upload_documents(
+        services: ServicesDep,
+        files: list[UploadFile] = File(..., description="Files to ingest."),
+        principal: Principal = require("ingest"),
+    ) -> JSONResponse:
+        """Store files for the caller's scope and ingest them in the background.
+
+        Returns the job to poll at ``/v1/jobs/{id}``. A file with the same name
+        replaces the earlier one.
+        """
+
+        from .documents import InvalidFileName, Upload, UploadTooLarge
+
+        documents = _documents(services)
+        try:
+            job = await documents.upload(
+                principal,
+                [Upload(file.filename or "", file.read) for file in files],
+            )
+        except InvalidFileName as error:
+            raise ApiError(422, "invalid_file_name", str(error)) from error
+        except UploadTooLarge as error:
+            raise ApiError(413, "upload_too_large", str(error)) from error
+        return JSONResponse(
+            status_code=202,
+            content=_job_view(job),
+            headers={"Location": f"/v1/jobs/{job.id}"},
+        )
+
+    @app.get("/v1/jobs/{job_id}", tags=["documents"])
+    async def get_job(
+        job_id: str, services: ServicesDep, principal: Principal = require("ingest")
+    ) -> dict[str, Any]:
+        """Report an ingestion job: queued, running, succeeded, or failed."""
+
+        job = await _documents(services).job(principal, job_id)
+        if job is None:
+            raise ApiError(404, "job_not_found", "No such job for this API key.")
+        return _job_view(job)
+
+    @app.get("/v1/documents", tags=["documents"])
+    async def list_documents(
+        services: ServicesDep, principal: Principal = require("ingest")
+    ) -> dict[str, Any]:
+        """List the files uploaded for the caller's scope."""
+
+        return {"documents": _documents(services).list(principal)}
+
+    @app.delete("/v1/documents/{name}", status_code=204, tags=["documents"])
+    async def delete_document(
+        name: str, services: ServicesDep, principal: Principal = require("ingest")
+    ) -> Response:
+        """Delete an uploaded file and its chunks from the caller's scope."""
+
+        from .documents import InvalidFileName
+
+        try:
+            deleted = await _documents(services).delete(principal, name)
+        except InvalidFileName as error:
+            raise ApiError(422, "invalid_file_name", str(error)) from error
+        if deleted is None:
+            raise ApiError(
+                404, "document_not_found", "No such document for this API key."
+            )
+        return Response(status_code=204)
+
+    @app.post("/v1/admin/sync", status_code=202, tags=["documents"])
+    async def sync_folders(
+        services: ServicesDep, principal: Principal = require("admin")
+    ) -> JSONResponse:
+        """Ingest ingestion.sync_folders, pruning files deleted from them."""
+
+        from .documents import NothingToSync
+
+        try:
+            job = await _documents(services).sync(principal)
+        except NothingToSync as error:
+            raise ApiError(400, "nothing_to_sync", str(error)) from error
+        return JSONResponse(
+            status_code=202,
+            content=_job_view(job),
+            headers={"Location": f"/v1/jobs/{job.id}"},
+        )
+
     @app.post(
         "/v1/sessions",
         status_code=201,
@@ -691,6 +776,20 @@ async def _stream_events(
     finally:
         if turn is not None:
             await turn.__aexit__(None, None, None)
+
+
+def _documents(services: Services) -> Any:
+    if services.documents is None:
+        raise ApiError(
+            503,
+            "ingestion_unavailable",
+            "Document ingestion is not configured on this server.",
+        )
+    return services.documents
+
+
+def _job_view(job: Any) -> dict[str, Any]:
+    return dict(job.to_dict())
 
 
 def _session_busy() -> ApiError:
