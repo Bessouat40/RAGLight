@@ -107,3 +107,7 @@ cython_debug/
 
 # System files
 Thumbs.db
+
+# Local runtime data (smoke-test store, server uploads)
+.raglight-smoke/
+raglight-data/
