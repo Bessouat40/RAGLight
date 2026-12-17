@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 import json
@@ -82,7 +82,7 @@ class MemoryJobStore:
         return self._jobs.get(job_id)
 
     @asynccontextmanager
-    async def namespace_lock(self, namespace: str) -> AsyncIterator[None]:
+    async def namespace_lock(self, namespace: str) -> AsyncGenerator[None, None]:
         lock = self._locks.setdefault(namespace, asyncio.Lock())
         async with lock:
             yield
@@ -123,7 +123,7 @@ class RedisJobStore:
         return None if value is None else Job(**json.loads(value))
 
     @asynccontextmanager
-    async def namespace_lock(self, namespace: str) -> AsyncIterator[None]:
+    async def namespace_lock(self, namespace: str) -> AsyncGenerator[None, None]:
         key = f"{self._prefix}:ingest-lock:{namespace}"
         token = secrets.token_hex(16)
         while not await self._redis.set(key, token, nx=True, ex=NAMESPACE_LOCK_SECONDS):

@@ -9,7 +9,7 @@ behavior stays in the pipelines.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 import inspect
@@ -166,7 +166,7 @@ def create_app(
     """
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if services is not None:
             app.state.services = services
             yield
@@ -898,7 +898,7 @@ def _session_not_found() -> ApiError:
 @asynccontextmanager
 async def _session_turn(
     sessions: SessionStore, principal: Principal, session_id: str
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None, None]:
     """Hold the session's turn lock, mapping its failures to HTTP errors."""
 
     turn = sessions.turn(principal.name, session_id)

@@ -12,7 +12,7 @@ shares sessions and their locks across processes and replicas.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import hashlib
@@ -125,7 +125,7 @@ class MemorySessionStore:
         return True
 
     @asynccontextmanager
-    async def turn(self, owner: str, session_id: str) -> AsyncIterator[None]:
+    async def turn(self, owner: str, session_id: str) -> AsyncGenerator[None, None]:
         entry = self._get(owner, session_id)
         if entry is None:
             raise KeyError(session_id)
@@ -212,7 +212,7 @@ class RedisSessionStore:
         return bool(await self._redis.delete(self._key("session", owner, session_id)))
 
     @asynccontextmanager
-    async def turn(self, owner: str, session_id: str) -> AsyncIterator[None]:
+    async def turn(self, owner: str, session_id: str) -> AsyncGenerator[None, None]:
         if await self.history(owner, session_id) is None:
             raise KeyError(session_id)
         key = self._key("lock", owner, session_id)
