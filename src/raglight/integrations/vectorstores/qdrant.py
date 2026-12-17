@@ -66,17 +66,7 @@ class QdrantVectorStore(VectorStoreAdapter):
         self._ensure_collection(self.collection_name)
         self._ensure_collection(self._classes_collection_name)
 
-        bm25_path = self._bm25_path()
-        if bm25_path and bm25_path.exists():
-            self._bm25.load(bm25_path)
-        elif search_type in ("bm25", "hybrid"):
-            self._rebuild_bm25_from_qdrant()
-
-    def _rebuild_bm25_from_qdrant(self) -> None:
-        try:
-            self._bm25.add_documents(self._read_bm25_documents())
-        except Exception as e:
-            logging.warning(f"Could not rebuild BM25 from Qdrant: {e}")
+        self._load_or_defer_bm25()
 
     def _read_bm25_documents(self) -> List[Document]:
         return [
@@ -178,7 +168,7 @@ class QdrantVectorStore(VectorStoreAdapter):
             points_selector=previous_ids,
             wait=True,
         )
-        self._reset_bm25(self._read_bm25_documents())
+        self._invalidate_bm25()
 
     def has_documents(self, *, match: RetrievalFilter) -> bool:
         match = normalize_retrieval_filter(match)

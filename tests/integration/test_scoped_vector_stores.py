@@ -220,6 +220,106 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                     [doc.page_content for doc in store.similarity_search("v", k=10)],
                 )
 
+    def test_replacement_defers_the_lexical_rebuild_to_the_next_search(self):
+        for provider in (ChromaVectorStore, QdrantVectorStore):
+            with (
+                self.subTest(provider=provider.__name__),
+                tempfile.TemporaryDirectory() as directory,
+                ExitStack() as cleanup,
+            ):
+                persist = str(Path(directory) / "store")
+                store = provider(
+                    collection_name="lazy_bm25",
+                    embeddings_model=ConstantEmbeddings(),
+                    persist_directory=persist,
+                    search_type="bm25",
+                )
+                if isinstance(store, QdrantVectorStore):
+                    cleanup.callback(store.client.close)
+                store.add_documents(
+                    [
+                        Document("alpha old", {"source": "a"}),
+                        Document("beta kept", {"source": "b"}),
+                    ]
+                )
+                bm25_path = store._bm25_path()
+                reads = []
+                read = store._read_bm25_documents
+
+                def counting_read():
+                    reads.append(1)
+                    return read()
+
+                store._read_bm25_documents = counting_read
+
+                for text in ("alpha new", "alpha newer"):
+                    store.replace_documents(
+                        [Document(text, {"source": "a"})], match=Eq("source", "a")
+                    )
+                store.add_documents([Document("gamma added", {"source": "c"})])
+                self.assertEqual([], reads)
+                self.assertFalse(bm25_path.exists())
+
+                expected = ["alpha newer", "beta kept", "gamma added"]
+                for _ in range(2):
+                    found = store.similarity_search("alpha beta gamma", k=10)
+                    self.assertEqual(expected, sorted(d.page_content for d in found))
+                self.assertEqual(1, len(reads))
+                self.assertTrue(bm25_path.exists())
+
+                store.replace_documents(
+                    [Document("alpha final", {"source": "a"})], match=Eq("source", "a")
+                )
+                cleanup.close()
+                reopened = provider(
+                    collection_name="lazy_bm25",
+                    embeddings_model=ConstantEmbeddings(),
+                    persist_directory=persist,
+                    search_type="bm25",
+                )
+                if isinstance(reopened, QdrantVectorStore):
+                    cleanup.callback(reopened.client.close)
+                found = reopened.similarity_search("alpha beta gamma", k=10)
+                self.assertEqual(
+                    ["alpha final", "beta kept", "gamma added"],
+                    sorted(d.page_content for d in found),
+                )
+
+    def test_a_missing_lexical_index_is_not_saved_partially(self):
+        for provider in (ChromaVectorStore, QdrantVectorStore):
+            with (
+                self.subTest(provider=provider.__name__),
+                tempfile.TemporaryDirectory() as directory,
+                ExitStack() as cleanup,
+            ):
+                persist = str(Path(directory) / "store")
+
+                def open_store(search_type):
+                    store = provider(
+                        collection_name="partial_bm25",
+                        embeddings_model=ConstantEmbeddings(),
+                        persist_directory=persist,
+                        search_type=search_type,
+                    )
+                    if isinstance(store, QdrantVectorStore):
+                        cleanup.callback(store.client.close)
+                    return store
+
+                first = open_store("semantic")
+                first.add_documents([Document("alpha existing", {"source": "a"})])
+                first._bm25_path().unlink(missing_ok=True)
+                cleanup.close()
+
+                second = open_store("semantic")
+                second.add_documents([Document("beta added", {"source": "b"})])
+                cleanup.close()
+
+                found = open_store("bm25").similarity_search("alpha beta", k=10)
+                self.assertEqual(
+                    ["alpha existing", "beta added"],
+                    sorted(d.page_content for d in found),
+                )
+
     def test_qdrant_and_chroma_apply_the_same_filter_semantics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

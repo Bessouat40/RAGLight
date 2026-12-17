@@ -24,6 +24,9 @@ def _make_chroma(search_type: str = "semantic") -> ChromaVectorStore:
             persist_directory="/tmp/test_chroma",
             search_type=search_type,
         )
+    # Tests populate the lexical index directly instead of rebuilding it
+    # from the mocked collection.
+    vs._bm25_stale = False
     return vs
 
 

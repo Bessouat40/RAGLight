@@ -83,11 +83,7 @@ class ChromaVectorStore(VectorStoreAdapter):
             embedding_function=self.embedding_function,
         )
 
-        bm25_path = self._bm25_path()
-        if bm25_path and bm25_path.exists():
-            self._bm25.load(bm25_path)
-        elif search_type in ("bm25", "hybrid"):
-            self._bm25.add_documents(self._read_bm25_documents())
+        self._load_or_defer_bm25()
 
     def _read_bm25_documents(self) -> List[Document]:
         result = self.collection.get(include=["documents", "metadatas"])
@@ -142,7 +138,7 @@ class ChromaVectorStore(VectorStoreAdapter):
         self._add_docs_to_collection(self.collection, documents)
         for start in range(0, len(previous_ids), batch_size):
             self.collection.delete(ids=previous_ids[start : start + batch_size])
-        self._reset_bm25(self._read_bm25_documents())
+        self._invalidate_bm25()
 
     def has_documents(self, *, match: RetrievalFilter) -> bool:
         match = normalize_retrieval_filter(match)

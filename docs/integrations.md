@@ -71,8 +71,9 @@ In `IngestionVectorStore.replace_documents`, use the supplied match to
 identify old chunks before inserting the new ones. Remove only those old
 chunks, not the new chunks that share the same metadata, and insert all
 incoming chunks even when they do not have a replacement identity. Keep
-secondary search indexes in sync. Do not remove old chunks if the new write
-fails.
+secondary search indexes in sync, or invalidate them and rebuild on next use
+rather than rescanning the collection on every call. Do not remove old chunks
+if the new write fails.
 In `IngestionVectorStore.has_documents`, return whether at least one stored
 chunk matches with the same exact scalar types as replacement: `1`, `1.0`,
 and `True` are different values. Return `False` for `MatchNone`.

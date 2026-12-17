@@ -32,6 +32,7 @@ class VectorStoreAdapter:
         self.search_type = search_type
         self.alpha = alpha
         self._bm25 = BM25Index()
+        self._bm25_stale = False
 
     # ------------------------------------------------------------------
     # BM25 / hybrid helpers (shared across all backends)
@@ -44,8 +45,31 @@ class VectorStoreAdapter:
         return Path(self.persist_directory) / f"bm25_{collection_name}.json"
 
     def _update_bm25(self, documents: List[Document]) -> None:
+        if self._bm25_stale:
+            return
         self._bm25.add_documents(documents)
         self._save_bm25()
+
+    def _load_or_defer_bm25(self) -> None:
+        """Load the saved lexical index, or rebuild it from the store on first use."""
+
+        bm25_path = self._bm25_path()
+        if bm25_path and bm25_path.exists():
+            self._bm25.load(bm25_path)
+        else:
+            self._bm25_stale = True
+
+    def _invalidate_bm25(self) -> None:
+        """Drop the lexical index after a deletion; the next search rebuilds it."""
+
+        self._bm25 = BM25Index()
+        self._bm25_stale = True
+        bm25_path = self._bm25_path()
+        if bm25_path:
+            bm25_path.unlink(missing_ok=True)
+
+    def _read_bm25_documents(self) -> List[Document]:
+        raise NotImplementedError
 
     def _reset_bm25(self, documents: List[Document]) -> None:
         index = BM25Index()
@@ -59,6 +83,9 @@ class VectorStoreAdapter:
             self._bm25.save(bm25_path)
 
     def _bm25_search(self, question: str, k: int) -> List[Document]:
+        if self._bm25_stale:
+            self._reset_bm25(self._read_bm25_documents())
+            self._bm25_stale = False
         return [
             self._bm25.documents[idx] for idx, _score in self._bm25.search(question, k)
         ]

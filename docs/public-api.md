@@ -191,14 +191,19 @@ while keeping other files and versions.
 Replacement is supported by Chroma and Qdrant. For each file, they find the
 IDs of matching old chunks, write all new chunks, then delete only the IDs
 found before the write. This keeps the old chunks if indexing the new ones
-fails and prevents chunks within one file from deleting each other. Both
-stores rebuild their BM25 index after a deletion.
+fails and prevents chunks within one file from deleting each other. After a
+deletion, both stores drop their BM25 index and its saved file; the next BM25
+or hybrid search rebuilds it once from the store, so reingesting many files
+does not rescan the collection per file. A store opened without a saved
+index also rebuilds it on its first lexical search.
 New and rebuilt lexical indexes retain document metadata. Hybrid search
 merges identical chunks without merging different sources that happen to
 share the same text. Existing text-only BM25 indexes remain readable, but
 entries retain no metadata until rebuilt from the vector store.
-Replacement is not transactional: a failure after writing can leave duplicates
-or an out-of-date lexical index. Serialize writes to the same collection if
+Use identities shared by the chunks of a file, such as a file name or document
+ID, rather than one unique per chunk: every distinct identity in a file is
+added to the replacement filter, and stores limit filter size.
+Replacement is not transactional: a failure after writing can leave duplicates. Serialize writes to the same collection if
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
 text and does not support double quotes in replacement field names.
 
