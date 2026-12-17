@@ -109,7 +109,9 @@ print(response.events)
 structured execution `events`, per-stage `timings`, `metadata`, and `trace_id`
 can be consumed directly or converted into transport-friendly values with
 `response.to_dict()`. Streaming continues to yield text chunks through
-`pipeline.stream(...)`.
+`pipeline.stream(...)`. Async applications use `await pipeline.agenerate(...)`
+and `async for chunk in pipeline.astream(...)`; sessions offer the same
+methods.
 
 Use provider-neutral filters when retrieval must stay inside an application
 scope. Qdrant and Chroma translate the same filter tree at their integration

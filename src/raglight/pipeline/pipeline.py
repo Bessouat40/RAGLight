@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from time import perf_counter
 from typing import Any
@@ -36,6 +37,7 @@ from ..models.retrieval_filter import (
 from ..registry import IntegrationRegistries
 
 from .config import PipelineConfig
+from ._async import iterate_in_thread
 from .ingestion import DocumentProcessorRegistry, ingest_folders
 from .session import ConversationSession
 
@@ -242,6 +244,41 @@ class RAGPipeline:
                 metadata={"retrieved_count": retrieved_count},
             )
             return response
+
+    async def agenerate(
+        self,
+        question: str,
+        *,
+        history: Sequence[Mapping[str, str]] = (),
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> RAGResponse:
+        """Run ``generate`` in a worker thread so the event loop stays free.
+
+        Components are synchronous; each call occupies one thread of the
+        default executor for its whole duration.
+        """
+
+        return await asyncio.to_thread(
+            self.generate,
+            question,
+            history=history,
+            retrieval_filter=retrieval_filter,
+        )
+
+    def astream(
+        self,
+        question: str,
+        *,
+        history: Sequence[Mapping[str, str]] = (),
+        retrieval_filter: RetrievalFilter | None = None,
+    ) -> AsyncIterator[str]:
+        """Yield the chunks of ``stream`` to ``async for`` from a worker thread."""
+
+        return iterate_in_thread(
+            lambda: self.stream(
+                question, history=history, retrieval_filter=retrieval_filter
+            )
+        )
 
     def stream(
         self,

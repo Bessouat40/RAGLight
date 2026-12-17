@@ -37,6 +37,19 @@ selections used by registry-backed construction. Reformulation runs only when
 history exists, uses the injected LLM, and records the retrieval query in the
 response metadata.
 
+Async applications, such as a web server, use `agenerate` and `astream`:
+
+```python
+response = await pipeline.agenerate("What is RAGLight?", history=[])
+async for chunk in pipeline.astream("What is RAGLight?", history=[]):
+    print(chunk, end="")
+```
+
+Components are synchronous, so `agenerate` runs `generate` in a worker thread
+of the default executor and `astream` runs the whole `stream` in one worker
+thread, pulling each chunk only when the caller asks for it. The event loop
+stays free while the LLM works; each running request occupies one thread.
+
 ### Scoped retrieval
 
 Classic generation and streaming accept an optional provider-neutral filter:
@@ -117,6 +130,16 @@ session are serialized; separate sessions do not share a session lock.
 
 `ConversationSession.generate()` and `stream()` accept `retrieval_filter` per
 turn so an application can re-evaluate authorization before every request.
+
+Sessions have the same async entry points, with the same commit rules: an
+`astream` turn is committed only after the caller consumed every chunk, and
+stopping early (`break`, then `aclose()`) leaves the history unchanged.
+
+```python
+response = await session.agenerate("Continue the conversation")
+async for chunk in session.astream("Stream the next answer"):
+    ...
+```
 
 ## Directory ingestion
 
@@ -609,7 +632,11 @@ history = session.history
 
 Failed turns are not committed. Sessions sharing one configured pipeline never
 share history or a global session lock. Agentic sessions accept the same
-`max_history_turns` window as classic sessions.
+`max_history_turns` window as classic sessions. In async code, use
+`await session.agenerate(...)`: it awaits the pipeline on the running loop, so
+asynchronous tools such as MCP clients keep working, and concurrent turns of
+one session run one after another. Do not interleave it with `generate` on
+the same session from another thread.
 
 ### MCP tools
 
