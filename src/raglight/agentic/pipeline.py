@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 import inspect
+import re
 from time import perf_counter
 from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
@@ -60,7 +61,7 @@ class AgenticPipeline:
         tools: Sequence[AgentTool] = (),
         agent: Agent | None = None,
         reranker: Reranker | None = None,
-        max_steps: int = 4,
+        max_steps: int = 6,
         top_k: int = 5,
         tracer: Tracer | None = None,
     ) -> None:
@@ -182,6 +183,13 @@ class AgenticPipeline:
         sources: list[Document] = []
         decision_error: AgentDecisionError | None = None
 
+        def cite(document: Document) -> int:
+            for number, known in enumerate(sources, start=1):
+                if known == document:
+                    return number
+            sources.append(document)
+            return len(sources)
+
         for step_number in range(1, self._max_steps + 1):
             context = AgentContext(
                 question=normalized_question,
@@ -204,6 +212,7 @@ class AgenticPipeline:
                             self._planner._decide,
                             context,
                             final_only=step_number == self._max_steps,
+                            remaining_steps=self._max_steps - step_number + 1,
                             previous_error=(
                                 str(decision_error)
                                 if decision_error is not None
@@ -271,6 +280,7 @@ class AgenticPipeline:
                         "steps": step_number,
                         "max_steps": self._max_steps,
                         "termination": "final",
+                        "cited_sources": _cited_numbers(decision.answer, len(sources)),
                         "tools_used": [
                             step.decision.tool_name
                             for step in steps
@@ -296,6 +306,7 @@ class AgenticPipeline:
                             tool.run_scoped,
                             decision.arguments,
                             retrieval_filter=retrieval_filter,
+                            cite=cite,
                         )
                     else:
                         tool_result = tool.run(decision.arguments)
@@ -307,10 +318,8 @@ class AgenticPipeline:
                         content=result.content,
                         sources=result.sources,
                         metadata=result.metadata,
+                        citations=[cite(source) for source in result.sources],
                     )
-                    for source in result.sources:
-                        if source not in sources:
-                            sources.append(source)
                     status: ExecutionStatus = "completed"
                     message = f"Tool '{decision.tool_name}' completed."
                     metrics = {"source_count": len(result.sources)}
@@ -378,6 +387,13 @@ class AgenticPipeline:
     @staticmethod
     def _elapsed_ms(started: float) -> float:
         return max(0.0, (perf_counter() - started) * 1000)
+
+
+def _cited_numbers(answer: str, source_count: int) -> list[int]:
+    """Return the distinct valid ``[n]`` citations in an answer, ascending."""
+
+    numbers = {int(match) for match in re.findall(r"\[(\d+)\]", answer)}
+    return sorted(number for number in numbers if 1 <= number <= source_count)
 
 
 class _NullObservation:

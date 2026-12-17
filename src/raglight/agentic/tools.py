@@ -15,6 +15,8 @@ from .contracts import AgentTool
 from .models import ToolResult, ToolSpec
 
 ToolHandlerResult = str | ToolResult
+Citer = Callable[[Document], int]
+"""Return the run-wide citation number of a document, assigning it if new."""
 ToolHandler = Callable[
     [Mapping[str, Any]], ToolHandlerResult | Awaitable[ToolHandlerResult]
 ]
@@ -145,6 +147,7 @@ class RetrievalTool:
         arguments: Mapping[str, Any],
         *,
         retrieval_filter: RetrievalFilter | None = None,
+        cite: Citer | None = None,
     ) -> ToolResult:
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -180,8 +183,10 @@ class RetrievalTool:
                 effective_top_k,
             )
         content = "\n\n".join(
-            _format_chunk(f"[{index}]", document)
-            for index, document in enumerate(documents, start=1)
+            _format_chunk(f"[{number}]", document)
+            for number, document in zip(
+                _citation_numbers(documents, cite), documents, strict=True
+            )
         )
         return ToolResult(
             content=content,
@@ -233,7 +238,9 @@ class KnowledgeBaseDescriptionTool:
         arguments: Mapping[str, Any],
         *,
         retrieval_filter: RetrievalFilter | None = None,
+        cite: Citer | None = None,
     ) -> ToolResult:
+        del cite  # The description returns no citable sources.
         scope = _within_scope(retrieval_filter, None)
         documents = (
             []
@@ -331,6 +338,7 @@ class ReadDocumentTool:
         arguments: Mapping[str, Any],
         *,
         retrieval_filter: RetrievalFilter | None = None,
+        cite: Citer | None = None,
     ) -> ToolResult:
         source = arguments.get("source")
         if not isinstance(source, str) or not source:
@@ -367,8 +375,10 @@ class ReadDocumentTool:
             content = "\n\n".join(
                 [header]
                 + [
-                    _format_chunk(f"[chunk {start + offset}]", document)
-                    for offset, document in enumerate(window)
+                    _format_chunk(f"[{number}]", document)
+                    for number, document in zip(
+                        _citation_numbers(window, cite), window, strict=True
+                    )
                 ]
             )
         metadata["start"] = start
@@ -381,6 +391,12 @@ SCOPED_TOOLS = (RetrievalTool, KnowledgeBaseDescriptionTool, ReadDocumentTool)
 
 _HIDDEN_METADATA = frozenset({"content_hash"})
 _UNDESCRIBED_FIELDS = _HIDDEN_METADATA | {"source", "chunk_index"}
+
+
+def _citation_numbers(documents: list[Document], cite: Citer | None) -> list[int]:
+    if cite is None:
+        return list(range(1, len(documents) + 1))
+    return [cite(document) for document in documents]
 
 
 def _format_chunk(label: str, document: Document) -> str:

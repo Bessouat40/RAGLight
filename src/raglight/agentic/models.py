@@ -151,6 +151,8 @@ class ToolObservation:
     sources: Sequence[Document] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     is_error: bool = False
+    citations: Sequence[int] = ()
+    """Run-wide citation number of each source, in ``sources`` order."""
 
     def __post_init__(self) -> None:
         name = self.tool_name.strip().lower()
@@ -158,6 +160,15 @@ class ToolObservation:
             raise ValueError("tool name must not be empty")
         object.__setattr__(self, "tool_name", name)
         object.__setattr__(self, "sources", tuple(self.sources))
+        citations = tuple(self.citations)
+        if any(
+            not isinstance(number, int) or isinstance(number, bool) or number < 1
+            for number in citations
+        ):
+            raise ValueError("citations must be positive integers")
+        if citations and len(citations) != len(self.sources):
+            raise ValueError("citations must number every source")
+        object.__setattr__(self, "citations", citations)
         object.__setattr__(
             self,
             "metadata",
@@ -177,6 +188,7 @@ class ToolObservation:
             ],
             "metadata": dict(self.metadata),
             "is_error": self.is_error,
+            "citations": list(self.citations),
         }
 
 

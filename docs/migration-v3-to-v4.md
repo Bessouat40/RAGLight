@@ -152,7 +152,8 @@ agent = AgenticPipeline(
 does not inherit from `RAGPipeline`. Retrieval is a built-in agent tool;
 optional reranking runs inside that tool. Custom tools implement `AgentTool`,
 and callers can replace the default LLM planner by injecting any structural
-`Agent` implementation. Agent decisions are bounded by `max_steps`.
+`Agent` implementation. Agent decisions are bounded by `max_steps`, which
+defaults to 6.
 With the default planner, budget at least two steps for a tool call followed by
 a final answer. Invalid decisions also consume steps, and a tool cannot run on
 the last step.

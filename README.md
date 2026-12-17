@@ -198,7 +198,10 @@ The built-in `retrieve` tool uses the injected vector store and optional
 reranker, and accepts a metadata `filter` to search one document or version.
 With Chroma or Qdrant, the agent also gets `describe_knowledge_base`, to see
 which documents and metadata fields exist, and `read_document`, to read the
-chunks around a promising result. The default planner asks the injected LLM for strict JSON decisions.
+chunks around a promising result. Each chunk keeps one `[n]` citation number
+for the whole run: the answer cites `[n]`, `response.sources[n - 1]` is that
+chunk, and `response.metadata["cited_sources"]` lists the numbers the answer
+cites. `max_steps` defaults to 6. The default planner asks the injected LLM for strict JSON decisions.
 Pass `agent=my_agent` to replace it with any object implementing the structural
 `Agent.decide(context)` contract; no inheritance or framework adapter is
 required. Tool failures become observations that the agent can recover from,

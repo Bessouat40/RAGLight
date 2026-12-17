@@ -467,14 +467,30 @@ These names are reserved when the tools are registered. `AgenticPipeline.generat
 and `agenerate()` accept `retrieval_filter`; the runtime combines that
 server-supplied scope with every built-in tool call, including the agent's
 `filter` and `source`, so the agent can narrow its view but never leave the
-scope. `RAGResponse.sources` retains distinct documents in their first-seen
-order, including chunks read with `read_document`. Exploration uses steps:
-raise `max_steps` when the agent should describe, search, and read before
-answering.
+scope.
+
+Each distinct chunk gets one citation number for the whole run, assigned when
+a tool first returns it. Built-in tools label results with that number, so
+`[2]` names the same chunk in every observation; sources from custom tools
+are numbered too and listed in `ToolObservation.citations`.
+`RAGResponse.sources` holds every distinct chunk in citation order, so
+`sources[n - 1]` is citation `[n]`. The default planner asks the final answer
+to cite `[n]`, and `response.metadata["cited_sources"]` lists the valid
+numbers the answer cites, in ascending order:
+
+```python
+response = agentic.generate("How are refunds approved?")
+cited = [response.sources[n - 1] for n in response.metadata["cited_sources"]]
+```
 
 The default `LLMPlannerAgent` sends the question, available tool schemas,
-history, and completed observations to the injected `LLM`. Each response must
-contain one JSON tool or final decision. A caller can instead inject a custom
+history, and completed observations to the injected `LLM`. Its prompt includes
+a short search strategy that mentions only the registered tools: describe the
+knowledge base first when its contents are unknown, split multi-part
+questions, rephrase or filter when results are weak, never repeat a tool call,
+read around a promising chunk, and stop once the evidence is sufficient. It
+also states how many steps remain. Each response must contain one JSON tool
+or final decision. A caller can instead inject a custom
 structural agent:
 
 ```python
@@ -500,7 +516,8 @@ No inheritance or agent framework is required. `Agent`, `AgentTool`,
 `AgentContext`, `AgentDecision`, `AgentStep`, `ToolObservation`, `ToolResult`,
 and `ToolSpec` are public from `raglight.agentic`.
 
-Every decision attempt consumes one of `max_steps`. The built-in planner gets
+Every decision attempt consumes one of `max_steps`, which defaults to 6: enough
+to describe, search, read, and answer. The built-in planner gets
 feedback when it returns an invalid decision, and its last step accepts only a
 final answer. Set `max_steps` to at least two to allow both retrieval and a
 final answer. Custom agents retain control of their decisions. Tool failures
