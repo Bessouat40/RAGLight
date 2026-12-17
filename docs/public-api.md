@@ -288,7 +288,7 @@ indexed document-chunk `indexed_count`, `skipped_count`, and `failed_count`.
 `skipped` contains paths and reasons; `failures` contains paths, stages, and
 safe error messages. Processing and indexing failures are isolated per file.
 `pruned_sources` and `pruned_count` report what `prune=True` removed.
-`to_dict()` produces a transport-friendly value for future delivery layers.
+`to_dict()` produces a transport-friendly value for logs, APIs, and job records.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
 `add_documents(documents)`, `replace_documents(documents, *, match)`, and
@@ -383,9 +383,10 @@ the synchronous classic pipeline emits completed events for stages represented
 in a successful response.
 
 `RAGResponse.to_dict()` and `ExecutionEvent.to_dict()` provide
-transport-friendly dictionaries for future delivery layers. Raw logs are not
-part of the response contract. `stream(...)` continues to yield text chunks;
-the delivery-level streaming event protocol is designed separately.
+transport-friendly dictionaries for delivery layers. Raw logs are not
+part of the response contract. `stream(...)` yields text chunks and reports
+sources through `on_sources`; the `raglight serve` server-sent-event protocol
+is described in [`server.md`](server.md).
 
 ## Extension contracts
 
@@ -504,7 +505,8 @@ factory as `embeddings_model` and cannot be overridden by serialized data.
 
 The v3 `Builder`, `RAG`, global `Settings`, provider ABCs, legacy agentic
 runtime, server, CLI, and UI are removed and are not v4 aliases or
-compatibility shims.
+compatibility shims. The `raglight serve` HTTP server replaces the v3 CLI and
+REST API; see [`server.md`](server.md).
 
 ## Agentic RAG
 
@@ -684,11 +686,11 @@ response = await agentic.agenerate("Use remote search when useful")
 RAGLight does not own the MCP connection lifecycle, authentication, or server
 process. MCP error results become ordinary failed tool observations.
 
-## Planned capabilities
+## Delivery
 
-The following is not implemented:
-
-- delivery applications built on the v4 core.
+`raglight serve` (extras `server` and `server-redis`) is the HTTP delivery
+layer built on this public API; see [`server.md`](server.md). RAGLight 4 has
+no interactive chat CLI or web user interface.
 
 See [`architecture.md`](architecture.md) and
 [`migration-v3-to-v4.md`](migration-v3-to-v4.md).
