@@ -428,6 +428,34 @@ class AgenticSessionTests(unittest.TestCase):
         self.assertEqual(4, len(first.history))
         self.assertEqual(2, len(second.history))
 
+    def test_agentic_sessions_send_only_a_window_of_recent_turns(self):
+        class HistoryAgent:
+            def __init__(self):
+                self.histories = []
+
+            def decide(self, context):
+                self.histories.append(len(context.history))
+                return AgentDecision.final("answer")
+
+        for options, expected in (({"max_history_turns": 1}, 2), ({}, 20)):
+            with self.subTest(options=options):
+                agent = HistoryAgent()
+                pipeline = AgenticPipeline(
+                    llm=FakeLLM(),
+                    embeddings=FakeEmbeddings(),
+                    vector_store=FakeVectorStore(),
+                    agent=agent,
+                )
+                session = pipeline.create_session(**options)
+                for number in range(12):
+                    session.generate(f"q{number}")
+
+                self.assertEqual(expected, agent.histories[-1])
+                self.assertEqual(24, len(session.history))
+
+        with self.assertRaisesRegex(ValueError, "max_history_turns"):
+            pipeline.create_session(max_history_turns=0)
+
     def test_concurrent_sessions_do_not_share_history_or_a_global_lock(self):
         barrier = Barrier(2)
 

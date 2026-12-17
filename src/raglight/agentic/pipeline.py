@@ -11,6 +11,7 @@ from time import perf_counter
 from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
+from ..models.history import DEFAULT_MAX_HISTORY_TURNS
 from ..contracts import (
     BrowsableVectorStore,
     EmbeddingModel,
@@ -35,7 +36,7 @@ from .models import (
     ToolObservation,
     ToolResult,
 )
-from .planner import AgentDecisionError, LLMPlannerAgent
+from .planner import DEFAULT_MAX_CONTEXT_CHARS, AgentDecisionError, LLMPlannerAgent
 from .session import AgenticSession
 from .tools import (
     SCOPED_TOOLS,
@@ -64,6 +65,7 @@ class AgenticPipeline:
         max_steps: int = 6,
         top_k: int = 5,
         tracer: Tracer | None = None,
+        max_context_chars: int = DEFAULT_MAX_CONTEXT_CHARS,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be greater than zero")
@@ -73,7 +75,7 @@ class AgenticPipeline:
         self._vector_store = vector_store
         self._reranker = reranker
         self._agent = agent
-        self._planner = LLMPlannerAgent(llm)
+        self._planner = LLMPlannerAgent(llm, max_context_chars=max_context_chars)
         self._max_steps = max_steps
         self._top_k = top_k
         self._tracer = tracer
@@ -92,8 +94,14 @@ class AgenticPipeline:
         *,
         session_id: str | None = None,
         history: Sequence[Mapping[str, str]] = (),
+        max_history_turns: int | None = DEFAULT_MAX_HISTORY_TURNS,
     ) -> AgenticSession:
-        return AgenticSession(self, session_id=session_id, history=history)
+        return AgenticSession(
+            self,
+            session_id=session_id,
+            history=history,
+            max_history_turns=max_history_turns,
+        )
 
     def generate(
         self,

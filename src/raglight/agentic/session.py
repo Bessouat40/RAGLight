@@ -8,6 +8,11 @@ from typing import Protocol
 from uuid import uuid4
 
 from ..models import RAGResponse, RetrievalFilter
+from ..models.history import (
+    DEFAULT_MAX_HISTORY_TURNS,
+    recent_history,
+    validate_max_history_turns,
+)
 
 
 class _AgenticSessionPipeline(Protocol):
@@ -29,6 +34,7 @@ class AgenticSession:
         *,
         session_id: str | None = None,
         history: Sequence[Mapping[str, str]] = (),
+        max_history_turns: int | None = DEFAULT_MAX_HISTORY_TURNS,
     ) -> None:
         normalized_id = str(uuid4()) if session_id is None else session_id.strip()
         if not normalized_id:
@@ -36,6 +42,7 @@ class AgenticSession:
         self._pipeline = pipeline
         self._session_id = normalized_id
         self._history = [self._normalize_message(message) for message in history]
+        self._max_history_turns = validate_max_history_turns(max_history_turns)
         self._lock = RLock()
 
     @property
@@ -64,12 +71,12 @@ class AgenticSession:
             if retrieval_filter is None:
                 response = self._pipeline.generate(
                     normalized,
-                    history=self._history,
+                    history=self._sent_history(),
                 )
             else:
                 response = self._pipeline.generate(
                     normalized,
-                    history=self._history,
+                    history=self._sent_history(),
                     retrieval_filter=retrieval_filter,
                 )
             self._history.extend(
@@ -79,6 +86,11 @@ class AgenticSession:
                 )
             )
             return response
+
+    def _sent_history(self) -> list[dict[str, str]]:
+        """Return the recent turns sent to the pipeline; all turns stay stored."""
+
+        return recent_history(self._history, self._max_history_turns)
 
     @staticmethod
     def _normalize_message(message: Mapping[str, str]) -> dict[str, str]:

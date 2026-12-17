@@ -300,9 +300,7 @@ class PlannerObservationTests(unittest.TestCase):
             llm=llm, embeddings=FakeEmbeddings(), vector_store=BrowsableStore()
         ).generate("question")
 
-        observation = llm.inputs[1]["steps"][0]["observation"]
-        self.assertIn("notes only part", observation["content"])
-        self.assertNotIn("sources", observation)
+        self.assertEqual(1, llm.inputs[1]["question"].count("notes only part"))
 
 
 class CitationTests(unittest.TestCase):
@@ -360,8 +358,11 @@ class CitationTests(unittest.TestCase):
             tools=[tool],
         ).generate("question")
 
-        observation = llm.inputs[1]["steps"][0]["observation"]
-        self.assertEqual(1, observation["sources"][0]["citation"])
+        evidence = llm.inputs[1]["memory"]["evidence"]
+        self.assertEqual(
+            [(1, "external record")],
+            [(item["citation"], item["text"]) for item in evidence],
+        )
         self.assertEqual("external record", response.sources[0].page_content)
 
     def test_citations_in_the_final_answer_are_reported(self):

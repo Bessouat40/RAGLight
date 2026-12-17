@@ -50,7 +50,7 @@ class AgenticWorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual("The APIs are separate.", response.answer)
         self.assertEqual(1, len(response.sources))
         self.assertIn(
-            "RAGLight has separate", llm.calls[1]["steps"][0]["observation"]["content"]
+            "RAGLight has separate", llm.calls[1]["memory"]["evidence"][0]["text"]
         )
         self.assertEqual("final", response.metadata["termination"])
 

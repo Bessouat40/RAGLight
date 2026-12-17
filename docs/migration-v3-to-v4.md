@@ -153,7 +153,10 @@ does not inherit from `RAGPipeline`. Retrieval is a built-in agent tool;
 optional reranking runs inside that tool. Custom tools implement `AgentTool`,
 and callers can replace the default LLM planner by injecting any structural
 `Agent` implementation. Agent decisions are bounded by `max_steps`, which
-defaults to 6.
+defaults to 6. The default planner keeps its working memory within
+`max_context_chars` (24,000 by default). Classic and agentic sessions send
+only their last `max_history_turns` turns (10 by default) to the LLM; pass
+`max_history_turns=None` to keep sending the full history.
 With the default planner, budget at least two steps for a tool call followed by
 a final answer. Invalid decisions also consume steps, and a tool cannot run on
 the last step.

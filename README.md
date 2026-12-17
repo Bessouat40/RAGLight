@@ -207,7 +207,9 @@ Pass `agent=my_agent` to replace it with any object implementing the structural
 required. Tool failures become observations that the agent can recover from,
 while an unfinished loop raises `AgentStepLimitError` at the configured budget.
 
-Use `pipeline.create_session(...)` for isolated agentic history. Async tools are
+Use `pipeline.create_session(...)` for isolated agentic history; sessions send
+only the last `max_history_turns` turns (10 by default) to the LLM, and the
+planner keeps its working memory within `max_context_chars` (24,000 by default). Async tools are
 supported through `await pipeline.agenerate(...)`. MCP is an optional adapter:
 
 ```bash
@@ -270,7 +272,7 @@ vector_store = ChromaVectorStore(
     embeddings_model=embeddings,
     persist_directory="./raglight-db",
 )
-llm = OllamaLLM(model_name="llama3.1:8b")
+llm = OllamaLLM(model_name="llama3.1:8b", options={"num_ctx": 16384})
 
 pipeline = RAGPipeline(
     llm=llm,
@@ -279,6 +281,12 @@ pipeline = RAGPipeline(
     document_processors=default_registries.document_processors,
 )
 ```
+
+Ollama's default context window is small, and Ollama silently drops the start
+of a prompt that does not fit, where the question and instructions are. Set
+`options={"num_ctx": ...}` on `OllamaLLM` to a size that fits your sessions'
+`max_history_turns` and the agent's `max_context_chars` (about 4 characters
+per token).
 
 Provider modules and public classes:
 

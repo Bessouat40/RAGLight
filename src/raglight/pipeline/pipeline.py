@@ -8,6 +8,7 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
+from ..models.history import DEFAULT_MAX_HISTORY_TURNS
 from ..contracts import EmbeddingModel, LLM, Reranker, Tracer, VectorStore
 from ..models import (
     Document,
@@ -119,10 +120,16 @@ class RAGPipeline:
         *,
         session_id: str | None = None,
         history: Sequence[Mapping[str, str]] = (),
+        max_history_turns: int | None = DEFAULT_MAX_HISTORY_TURNS,
     ) -> ConversationSession:
         """Create an isolated conversation over this shared pipeline."""
 
-        return ConversationSession(self, session_id=session_id, history=history)
+        return ConversationSession(
+            self,
+            session_id=session_id,
+            history=history,
+            max_history_turns=max_history_turns,
+        )
 
     def ingest(
         self,

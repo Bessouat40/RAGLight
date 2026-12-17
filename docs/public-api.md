@@ -96,6 +96,16 @@ Multiple sessions can safely reuse one pipeline without sharing messages. A
 session copies initial history, and its `history` property returns detached
 snapshots so callers cannot mutate committed state indirectly.
 
+To keep prompts within the LLM's context window, a session sends only its
+last `max_history_turns` turns (10 by default; one turn is a question and its
+answer) to the pipeline. `history` still returns every committed message.
+Pass `max_history_turns=None` to send everything, or a smaller value for
+small local models:
+
+```python
+session = pipeline.create_session(session_id="user-123", max_history_turns=5)
+```
+
 `generate()` commits the user and assistant messages only after the pipeline
 returns successfully. `stream()` commits the concatenated assistant answer only
 after the stream is fully consumed. If generation fails, streaming fails, or a
@@ -484,7 +494,25 @@ cited = [response.sources[n - 1] for n in response.metadata["cited_sources"]]
 ```
 
 The default `LLMPlannerAgent` sends the question, available tool schemas,
-history, and completed observations to the injected `LLM`. Its prompt includes
+history, and a bounded working memory to the injected `LLM`. The working memory
+keeps what was done apart from what was found:
+
+- **Actions so far**: one line per step with the tool, its arguments, and its
+  outcome, such as `2. retrieve {"query": "refunds"} -> [3] [4] (1 already seen)`,
+  `no results`, or `failed: ...`. This log is never shortened.
+- **Evidence**: each cited chunk once, with its `[n]` number and metadata,
+  however many tools returned it.
+- **Other tool results**: output of tools without sources, such as
+  `describe_knowledge_base`; a repeated identical call keeps only its latest
+  result.
+
+Only evidence and other results count toward `max_context_chars` (24,000 by
+default, about 6,000 tokens). When it is exceeded, the oldest entries are
+shortened to a preview first; their citation numbers stay valid. Set it on
+`AgenticPipeline(..., max_context_chars=...)` or `LLMPlannerAgent`. The LLM
+input carries the same content as `input["memory"]` with `actions`,
+`evidence`, and `results`. `AgentContext.steps` still holds the complete
+observations for custom agents. Its prompt includes
 a short search strategy that mentions only the registered tools: describe the
 knowledge base first when its contents are unknown, split multi-part
 questions, rephrase or filter when results are weak, never repeat a tool call,
@@ -541,7 +569,8 @@ history = session.history
 ```
 
 Failed turns are not committed. Sessions sharing one configured pipeline never
-share history or a global session lock.
+share history or a global session lock. Agentic sessions accept the same
+`max_history_turns` window as classic sessions.
 
 ### MCP tools
 
