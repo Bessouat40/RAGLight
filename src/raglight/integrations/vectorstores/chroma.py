@@ -21,7 +21,7 @@ except ModuleNotFoundError as error:
         feature="Chroma vector store support",
     )
 
-from ._base import VectorStoreAdapter, matches_replacement
+from ._base import VectorStoreAdapter, matches_metadata
 
 
 class ChromaEmbeddingAdapter(EmbeddingFunction):
@@ -128,7 +128,7 @@ class ChromaVectorStore(VectorStoreAdapter):
             for chunk_id, metadata in zip(
                 candidates["ids"], candidates["metadatas"] or [], strict=True
             )
-            if matches_replacement(metadata or {}, match)
+            if matches_metadata(metadata or {}, match)
         ]
         if not previous_ids:
             self.add_documents(documents)

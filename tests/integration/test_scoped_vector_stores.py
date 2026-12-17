@@ -405,20 +405,23 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
             try:
                 for store in stores:
                     store.add_documents(documents)
-                    for retrieval_filter, expected in filters:
-                        with self.subTest(
-                            store=type(store).__name__,
-                            retrieval_filter=retrieval_filter,
-                        ):
-                            results = store.similarity_search(
-                                "private",
-                                k=10,
+                    for mode in ("semantic", "bm25", "hybrid"):
+                        store.search_type = mode
+                        for retrieval_filter, expected in filters:
+                            with self.subTest(
+                                store=type(store).__name__,
+                                mode=mode,
                                 retrieval_filter=retrieval_filter,
-                            )
-                            self.assertEqual(
-                                expected,
-                                {document.page_content for document in results},
-                            )
+                            ):
+                                results = store.similarity_search(
+                                    "private",
+                                    k=10,
+                                    retrieval_filter=retrieval_filter,
+                                )
+                                self.assertEqual(
+                                    expected,
+                                    {doc.page_content for doc in results},
+                                )
             finally:
                 stores[1].client.close()
 

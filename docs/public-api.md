@@ -68,8 +68,11 @@ validated without importing a provider SDK.
 callers. `MatchNone()` means no documents and never becomes an unrestricted
 query. Query reformulation preserves the supplied filter, and reranking runs
 only over filtered documents. Qdrant and Chroma support these operators in
-semantic mode. BM25 and hybrid modes reject a non-`None` filter until their
-lexical index supports metadata-safe filtering.
+semantic, BM25, and hybrid modes. In BM25 and hybrid modes the lexical side
+evaluates the filter on the metadata stored with each indexed chunk, over the
+whole ranking before the top `k` is cut, so out-of-scope chunks never displace
+in-scope ones. That evaluation is exact: a value of another type (`"1"` versus
+`1`) or a list-valued field never matches.
 
 RAGLight applies a supplied scope but does not decide authorization. A server
 must derive the filter from its authenticated principal and current ACLs; it
