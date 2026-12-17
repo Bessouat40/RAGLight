@@ -395,6 +395,8 @@ class SessionTests(ServerTestCase):
 def parse_sse(text):
     events = []
     for block in text.strip().split("\n\n"):
+        if block.startswith(":"):
+            continue  # A keepalive comment.
         lines = dict(line.split(": ", 1) for line in block.splitlines())
         events.append((lines["event"], json.loads(lines["data"])))
     return events

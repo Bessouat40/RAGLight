@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 import inspect
 import json
@@ -38,6 +38,7 @@ from ..agentic.errors import AgenticExecutionError, AgentStepLimitError
 from ..models import And, Eq, In, RAGResponse, RetrievalFilter
 from ..models.history import recent_history
 from .auth import Authenticator, Principal
+from .limits import GenerationLimits, GenerationTimeout, Overloaded, Slot
 from .sessions import SessionBusyError, SessionStore
 from .settings import ServerSettings
 
@@ -188,6 +189,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.limits = GenerationLimits(settings.limits)
     _install_error_handling(app)
     if settings.http.cors_origins:
         from fastapi.middleware.cors import CORSMiddleware
@@ -349,7 +351,50 @@ def caller_scope(
     return terms[0] if len(terms) == 1 else And(*terms)
 
 
+def pipeline_error(error: BaseException) -> ApiError | None:
+    """Translate a generation failure into its HTTP error, if it has one."""
+
+    if isinstance(error, ApiError):
+        return error
+    if isinstance(error, Overloaded):
+        return ApiError(
+            503,
+            "overloaded",
+            "The server is answering as many questions as it allows. Retry shortly.",
+            headers={"Retry-After": "1"},
+        )
+    if isinstance(error, GenerationTimeout):
+        return ApiError(
+            504,
+            "generation_timeout",
+            "The answer took longer than the server allows.",
+            stage=error.stage,
+        )
+    if isinstance(error, AgentStepLimitError):
+        return ApiError(
+            422,
+            "agent_step_limit",
+            "The agent did not reach an answer within its step budget. Rephrase "
+            "the question or raise agent.max_steps.",
+            trace_id=error.trace_id,
+        )
+    if isinstance(error, AgenticExecutionError):
+        return ApiError(
+            502, "agent_failed", "The agent failed to answer.", trace_id=error.trace_id
+        )
+    if isinstance(error, (ConnectionError, TimeoutError)):
+        logger.warning("provider unavailable: %s", error)
+        return ApiError(
+            503,
+            "upstream_unavailable",
+            "A model or storage provider is unreachable. Retry later.",
+            headers={"Retry-After": "5"},
+        )
+    return None
+
+
 async def run_pipeline(
+    limits: GenerationLimits,
     pipeline: Any,
     question: str,
     *,
@@ -357,29 +402,18 @@ async def run_pipeline(
     retrieval_filter: RetrievalFilter | None,
 ) -> RAGResponse:
     try:
-        return await pipeline.agenerate(
-            question, history=history, retrieval_filter=retrieval_filter
+        slot = limits.acquire()
+        return await limits.run(
+            slot,
+            pipeline.agenerate(
+                question, history=history, retrieval_filter=retrieval_filter
+            ),
         )
-    except AgentStepLimitError as error:
-        raise ApiError(
-            422,
-            "agent_step_limit",
-            "The agent did not reach an answer within its step budget. Rephrase "
-            "the question or raise agent.max_steps.",
-            trace_id=error.trace_id,
-        ) from error
-    except AgenticExecutionError as error:
-        raise ApiError(
-            502, "agent_failed", "The agent failed to answer.", trace_id=error.trace_id
-        ) from error
-    except (ConnectionError, TimeoutError) as error:
-        logger.warning("provider unavailable: %s", error)
-        raise ApiError(
-            503,
-            "upstream_unavailable",
-            "A model or storage provider is unreachable. Retry later.",
-            headers={"Retry-After": "5"},
-        ) from error
+    except Exception as error:
+        mapped = pipeline_error(error)
+        if mapped is None:
+            raise
+        raise mapped from error
 
 
 def services_of(request: Request) -> Services:
@@ -391,6 +425,7 @@ ServicesDep = Annotated[Services, Depends(services_of)]
 
 def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
     max_turns = settings.sessions.max_history_turns
+    limits: GenerationLimits = app.state.limits
 
     @app.get("/health", tags=["operations"])
     async def health() -> dict[str, str]:
@@ -418,7 +453,14 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
         healthy = all(value == "ok" for value in checks.values())
         return JSONResponse(
             status_code=200 if healthy else 503,
-            content={"status": "ready" if healthy else "unavailable", "checks": checks},
+            content={
+                "status": "ready" if healthy else "unavailable",
+                "checks": checks,
+                "generations": {
+                    "active": limits.active,
+                    "max": settings.limits.max_concurrent_generations,
+                },
+            },
         )
 
     @app.post("/v1/generate", response_model=GenerateResponse, tags=["generation"])
@@ -434,6 +476,7 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
         if body.session_id is None:
             history = [message.model_dump() for message in body.history or []]
             response = await run_pipeline(
+                limits,
                 pipeline,
                 question,
                 history=recent_history(history, max_turns),
@@ -444,6 +487,7 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
         async with _session_turn(services.sessions, principal, body.session_id):
             stored = await services.sessions.history(principal.name, body.session_id)
             response = await run_pipeline(
+                limits,
                 pipeline,
                 question,
                 history=recent_history(stored or [], max_turns),
@@ -493,6 +537,7 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
             question,
             request_id=request.state.request_id,
             max_turns=max_turns,
+            limits=limits,
         )
         await events.__anext__()  # Takes the session's turn lock, or raises.
         return StreamingResponse(
@@ -658,6 +703,9 @@ def _sources(documents: Any) -> dict[str, Any]:
     }
 
 
+KEEPALIVE = ": keepalive\n\n"
+
+
 async def _stream_events(
     services: Services,
     principal: Principal,
@@ -668,53 +716,99 @@ async def _stream_events(
     *,
     request_id: str,
     max_turns: int | None,
+    limits: GenerationLimits,
 ) -> AsyncIterator[str]:
-    """Yield server-sent events; the first, empty item marks the lock as held."""
+    """Yield server-sent events.
 
+    The first, empty item means the generation slot and the session's turn
+    lock are held: errors before it are plain HTTP errors.
+    """
+
+    try:
+        slot: Slot | None = limits.acquire()
+    except Overloaded as error:
+        overloaded = pipeline_error(error)
+        assert overloaded is not None
+        raise overloaded from error
     session_id = body.session_id
     turn = None
     history = [message.model_dump() for message in body.history or []]
-    if session_id is not None:
-        stored = await services.sessions.history(principal.name, session_id)
-        if stored is None:
-            raise _session_not_found()
-        turn = services.sessions.turn(principal.name, session_id)
-        try:
-            await turn.__aenter__()
-        except KeyError as error:
-            raise _session_not_found() from error
-        except SessionBusyError as error:
-            raise _session_busy() from error
-        history = await services.sessions.history(principal.name, session_id) or []
     try:
+        if session_id is not None:
+            stored = await services.sessions.history(principal.name, session_id)
+            if stored is None:
+                raise _session_not_found()
+            turn = services.sessions.turn(principal.name, session_id)
+            try:
+                await turn.__aenter__()
+            except KeyError as error:
+                turn = None
+                raise _session_not_found() from error
+            except SessionBusyError as error:
+                turn = None
+                raise _session_busy() from error
+            history = await services.sessions.history(principal.name, session_id) or []
         yield ""
-        sent: list[str] = []
+        recent = recent_history(history, max_turns)
         try:
             if body.mode == "classic":
                 found: list[Any] = []
+                sent: list[str] = []
                 sources_sent = False
-                async for chunk in pipeline.astream(
-                    question,
-                    history=recent_history(history, max_turns),
-                    retrieval_filter=scope,
-                    on_sources=found.append,
-                ):
-                    if not sources_sent:
-                        yield _sse("sources", _sources(found[0] if found else []))
-                        sources_sent = True
-                    sent.append(chunk)
-                    yield _sse("delta", {"text": chunk})
+                assert slot is not None
+                owned, slot = slot, None  # The stream releases it from now on.
+                async with aclosing(
+                    limits.stream(
+                        owned,
+                        pipeline.astream(
+                            question,
+                            history=recent,
+                            retrieval_filter=scope,
+                            on_sources=found.append,
+                        ),
+                    )
+                ) as chunks:
+                    async for chunk in chunks:
+                        if chunk is None:
+                            # Retrieval is done but the model is still silent:
+                            # show the sources now.
+                            if found and not sources_sent:
+                                yield _sse("sources", _sources(found[0]))
+                                sources_sent = True
+                            yield KEEPALIVE
+                            continue
+                        if not sources_sent:
+                            yield _sse("sources", _sources(found[0] if found else []))
+                            sources_sent = True
+                        sent.append(chunk)
+                        yield _sse("delta", {"text": chunk})
                 if not sources_sent:
                     yield _sse("sources", _sources(found[0] if found else []))
                 answer = "".join(sent)
                 done: dict[str, Any] = {"answer": answer, "session_id": session_id}
             else:
-                response = await run_pipeline(
-                    pipeline,
-                    question,
-                    history=recent_history(history, max_turns),
-                    retrieval_filter=scope,
+                assert slot is not None
+                owned, slot = slot, None  # The task releases it when it ends.
+                task = limits.track(
+                    owned,
+                    pipeline.agenerate(
+                        question, history=recent, retrieval_filter=scope
+                    ),
                 )
+                response: RAGResponse | None = None
+                async with aclosing(
+                    limits.stream(
+                        None,
+                        _result_of(task),
+                        first_item_timeout=limits.settings.generation_timeout_seconds,
+                    )
+                ) as results:
+                    async for result in results:
+                        if result is None:
+                            yield KEEPALIVE
+                        else:
+                            response = result
+                assert response is not None
                 answer = response.answer
                 yield _sse("sources", _sources(response.sources))
                 yield _sse("delta", {"text": answer})
@@ -724,42 +818,27 @@ async def _stream_events(
                     "trace_id": response.trace_id,
                     "metadata": dict(response.metadata),
                 }
-        except ApiError as error:
+        except Exception as error:
+            mapped = pipeline_error(error)
+            if mapped is None:
+                logger.exception(
+                    "unhandled error while streaming (request_id=%s)",
+                    request_id,
+                    extra={"request_id": request_id},
+                )
+                mapped = ApiError(
+                    500,
+                    "internal_error",
+                    "The server failed while streaming. Report the request_id "
+                    "to the operator.",
+                )
             yield _sse(
                 "error",
                 {
-                    "code": error.code,
-                    "message": error.message,
+                    "code": mapped.code,
+                    "message": mapped.message,
                     "request_id": request_id,
-                    **error.details,
-                },
-            )
-            return
-        except (ConnectionError, TimeoutError) as error:
-            logger.warning("provider unavailable while streaming: %s", error)
-            yield _sse(
-                "error",
-                {
-                    "code": "upstream_unavailable",
-                    "message": "A model or storage provider is unreachable. "
-                    "Retry later.",
-                    "request_id": request_id,
-                },
-            )
-            return
-        except Exception:
-            logger.exception(
-                "unhandled error while streaming (request_id=%s)",
-                request_id,
-                extra={"request_id": request_id},
-            )
-            yield _sse(
-                "error",
-                {
-                    "code": "internal_error",
-                    "message": "The server failed while streaming. Report the "
-                    "request_id to the operator.",
-                    "request_id": request_id,
+                    **mapped.details,
                 },
             )
             return
@@ -774,8 +853,16 @@ async def _stream_events(
             )
         yield _sse("done", done)
     finally:
+        if slot is not None:
+            slot.release()
         if turn is not None:
             await turn.__aexit__(None, None, None)
+
+
+async def _result_of(task: asyncio.Future[RAGResponse]) -> AsyncIterator[RAGResponse]:
+    """Yield the result of a tracked task without cancelling it when closed."""
+
+    yield await asyncio.shield(task)
 
 
 def _documents(services: Services) -> Any:

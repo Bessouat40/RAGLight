@@ -175,5 +175,50 @@ class ServerSettingsTests(unittest.TestCase):
         self.assertEqual("0.0.0.0", settings.http.host)
 
 
+class LimitSettingsTests(unittest.TestCase):
+    def test_generation_limits_have_production_defaults(self):
+        limits = ServerSettings.from_mapping(
+            {"auth": {"allow_anonymous": True}}, env={}
+        ).limits
+
+        self.assertEqual(
+            (120.0, 60.0, 30.0, 15.0, 8),
+            (
+                limits.generation_timeout_seconds,
+                limits.first_token_timeout_seconds,
+                limits.stream_idle_timeout_seconds,
+                limits.keepalive_seconds,
+                limits.max_concurrent_generations,
+            ),
+        )
+
+    def test_limits_accept_numbers_from_files_and_environment(self):
+        limits = ServerSettings.from_mapping(
+            {
+                "auth": {"allow_anonymous": True},
+                "limits": {"generation_timeout_seconds": 300},
+            },
+            env={"RAGLIGHT__LIMITS__STREAM_IDLE_TIMEOUT_SECONDS": "2.5"},
+        ).limits
+
+        self.assertEqual(
+            (300.0, 2.5),
+            (limits.generation_timeout_seconds, limits.stream_idle_timeout_seconds),
+        )
+
+    def test_invalid_limits_name_their_field(self):
+        for raw, message in (
+            ({"generation_timeout_seconds": 0}, "limits.generation_timeout_seconds"),
+            ({"keepalive_seconds": "soon"}, "limits.keepalive_seconds"),
+            ({"max_concurrent_generations": 0}, "limits.max_concurrent_generations"),
+            ({"timeout": 1}, "limits: unknown field timeout"),
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, message):
+                    ServerSettings.from_mapping(
+                        {"auth": {"allow_anonymous": True}, "limits": raw}, env={}
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

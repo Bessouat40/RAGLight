@@ -51,6 +51,7 @@ fields are errors, reported with their location.
 | `ingestion` | `data_dir` (`raglight-data`), `max_upload_bytes` (50 MiB), `chunk_size`, `chunk_overlap`, `sync_folders` (none), `max_concurrent_jobs` (1). |
 | `http` | `host` (127.0.0.1), `port` (8000), `workers` (1), `cors_origins` (none), `max_question_chars` (4000). |
 | `tracing` | `langfuse` (false); the Langfuse SDK reads its usual `LANGFUSE_*` variables. |
+| `limits` | `generation_timeout_seconds` (120), `first_token_timeout_seconds` (60), `stream_idle_timeout_seconds` (30), `keepalive_seconds` (15), `max_concurrent_generations` (8 per worker). See [Time and load limits](#time-and-load-limits). |
 
 `deploy/raglight.yaml` is a complete example. Several `workers` require
 `sessions.backend: redis`, because each process would otherwise keep its own
@@ -143,7 +144,8 @@ event: done
 data: {"answer": "...", "session_id": "..."}
 ```
 
-Sources arrive before the first token. If generation fails midway, the stream
+Sources arrive before the first token, as soon as retrieval ends; comments
+(`: keepalive`) may appear between events and must be ignored. If generation fails midway, the stream
 ends with `event: error` (`code`, `message`, `request_id`) instead of `done`.
 Errors found before streaming starts are ordinary JSON responses. The agent
 does not stream tokens: it sends its whole answer as one `delta`, and its
@@ -171,6 +173,51 @@ must be plain names without folders that do not start with a dot.
 when its process stops is lost and reported only if the store is reachable.
 Jobs are visible to keys with the same scope and to admins.
 
+## Time and load limits
+
+Protection against slow or runaway generations works in layers; configure
+all of them.
+
+1. **Cap the model's output** in the LLM options. This is the only limit
+   that stops the work itself. With Ollama:
+
+   ```yaml
+   llm:
+     name: ollama
+     options:
+       model_name: qwen3.5:4b
+       options: {num_predict: 1024, reasoning: false, client_kwargs: {timeout: 120}}
+   ```
+
+   OpenAI-compatible providers take `max_tokens` and a client `timeout`.
+   Thinking models can reason for minutes before their first token: turn
+   reasoning off or bound it.
+2. **Server deadlines** (`limits`). A classic or agentic answer that takes
+   longer than `generation_timeout_seconds` gets 504 `generation_timeout`
+   with `stage: total`. A stream ends with an `error` event when the first
+   token takes longer than `first_token_timeout_seconds` (`first_token`), when
+   the model goes silent for `stream_idle_timeout_seconds` (`idle`), or at the
+   total deadline. A turn that times out is not stored in its session.
+3. **Concurrency cap.** Each worker runs at most `max_concurrent_generations`
+   generations; more get 503 `overloaded` with `Retry-After: 1` at once
+   instead of queuing. Model calls run in threads that cannot be killed, so a
+   timed-out generation keeps its slot until the provider returns; that is
+   why the output cap above matters. `GET /ready` reports
+   `generations.active` and `generations.max`.
+4. **Keepalives.** While the model is silent, the stream sends the sources as
+   soon as retrieval ends, then an SSE comment (`: keepalive`) every
+   `keepalive_seconds`, so proxies do not close idle connections.
+5. **Stopping streams.** When a stream times out or its client disconnects,
+   the server stops reading the model, and the worker closes the provider
+   stream as soon as its next chunk arrives.
+6. **Proxy timeouts** must exceed the server's: for example nginx
+   `proxy_read_timeout 180s; proxy_buffering off;` for
+   `/v1/generate/stream`, and a load balancer idle timeout above
+   `keepalive_seconds`.
+
+Generations are not retried by the server; clients may retry 503 responses
+after `Retry-After`.
+
 ## Errors
 
 Every error body has one shape, and every response carries `X-Request-ID`
@@ -191,7 +238,8 @@ Every error body has one shape, and every response carries `X-Request-ID`
 | 422 | `invalid_request`, `invalid_file_name` | Invalid body; `problems` lists each field. |
 | 422 | `agent_step_limit` | The agent ran out of steps; includes `trace_id`. |
 | 502 | `agent_failed` | The agent failed. |
-| 503 | `upstream_unavailable`, `ingestion_unavailable` | A provider is unreachable (`Retry-After`), or ingestion is not configured. |
+| 503 | `upstream_unavailable`, `overloaded`, `ingestion_unavailable` | A provider is unreachable, every generation slot is busy (both with `Retry-After`), or ingestion is not configured. |
+| 504 | `generation_timeout` | The answer missed a deadline; `stage` is `total`, `first_token`, or `idle`. |
 | 500 | `internal_error` | Unexpected; details are only in the server log, under the same `request_id`. |
 
 ## Operations

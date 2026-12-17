@@ -90,6 +90,17 @@ class HttpSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class LimitSettings:
+    """Deadlines and concurrency for generation requests."""
+
+    generation_timeout_seconds: float = 120.0
+    first_token_timeout_seconds: float = 60.0
+    stream_idle_timeout_seconds: float = 30.0
+    keepalive_seconds: float = 15.0
+    max_concurrent_generations: int = 8
+
+
+@dataclass(frozen=True, slots=True)
 class TracingSettings:
     langfuse: bool = False
 
@@ -105,6 +116,7 @@ class ServerSettings:
     ingestion: IngestionSettings = field(default_factory=IngestionSettings)
     http: HttpSettings = field(default_factory=HttpSettings)
     tracing: TracingSettings = field(default_factory=TracingSettings)
+    limits: LimitSettings = field(default_factory=LimitSettings)
 
     @classmethod
     def load(
@@ -170,6 +182,7 @@ class ServerSettings:
             ingestion=_ingestion(section("ingestion")),
             http=_http(section("http")),
             tracing=_tracing(section("tracing")),
+            limits=_limits(section("limits")),
         )
         if settings.http.workers > 1 and settings.sessions.backend == "memory":
             raise ValueError(
@@ -280,6 +293,12 @@ class _Fields:
         if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
             raise ValueError(f"{self._where(name)} must be an integer >= {minimum}")
         return value
+
+    def seconds(self, name: str, default: float) -> float:
+        value = self.raw.get(name, default)
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{self._where(name)} must be a number of seconds > 0")
+        return float(value)
 
     def text(self, name: str, default: str | None) -> Any:
         value = self.raw.get(name, default)
@@ -460,11 +479,32 @@ def _http(raw: dict[str, Any]) -> HttpSettings:
     )
 
 
+def _limits(raw: dict[str, Any]) -> LimitSettings:
+    names = {
+        "generation_timeout_seconds",
+        "first_token_timeout_seconds",
+        "stream_idle_timeout_seconds",
+        "keepalive_seconds",
+    }
+    fields = _Fields("limits", raw, names | {"max_concurrent_generations"})
+    defaults = LimitSettings()
+    seconds = {name: fields.seconds(name, getattr(defaults, name)) for name in names}
+    return LimitSettings(
+        generation_timeout_seconds=seconds["generation_timeout_seconds"],
+        first_token_timeout_seconds=seconds["first_token_timeout_seconds"],
+        stream_idle_timeout_seconds=seconds["stream_idle_timeout_seconds"],
+        keepalive_seconds=seconds["keepalive_seconds"],
+        max_concurrent_generations=fields.integer(
+            "max_concurrent_generations", defaults.max_concurrent_generations
+        ),
+    )
+
+
 def _tracing(raw: dict[str, Any]) -> TracingSettings:
     fields = _Fields("tracing", raw, {"langfuse"})
     return TracingSettings(langfuse=fields.boolean("langfuse", False))
 
 
 _SECTIONS = frozenset(
-    {"pipeline", "agent", "auth", "sessions", "ingestion", "http", "tracing"}
+    {"pipeline", "agent", "auth", "sessions", "ingestion", "http", "tracing", "limits"}
 )

@@ -63,7 +63,9 @@ there are no compatibility shims for v3. Follow the
   is enforced on retrieval and stamped on uploaded chunks. Settings come from
   one YAML/TOML/JSON file with environment overrides; responses use stable
   error codes and request ids, with JSON logs. A Dockerfile and a compose
-  stack (Ollama, Qdrant, Redis) are in `deploy/`. See `docs/server.md`.
+  stack (Ollama, Qdrant, Redis) are in `deploy/`. Generation deadlines
+  (504 `generation_timeout`), SSE keepalives, and a per-worker concurrency
+  cap (503 `overloaded`) bound slow or runaway answers. See `docs/server.md`.
 - `RAGPipeline.stream`/`astream(on_sources=...)` reports the retrieved
   sources before the first chunk, and `FolderSource(metadata=...)` stamps
   fixed values such as a tenant on every chunk of a folder.

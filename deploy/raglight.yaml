@@ -8,6 +8,10 @@ pipeline:
       model_name: ${RAGLIGHT_CHAT_MODEL:-qwen3.5:4b}
       api_base: ${OLLAMA_URL:-http://localhost:11434}
       preload_model: false
+      options:
+        num_predict: 1024     # Cap the answer length: the first defense.
+        reasoning: false      # Thinking models can reason for minutes.
+        client_kwargs: {timeout: 120}
   embeddings:
     name: ollama
     options:
@@ -51,6 +55,13 @@ http:
   port: 8000
   workers: 2
   cors_origins: []
+
+limits:
+  generation_timeout_seconds: 120
+  first_token_timeout_seconds: 60
+  stream_idle_timeout_seconds: 30
+  keepalive_seconds: 15
+  max_concurrent_generations: 8   # Per worker process.
 
 tracing:
   langfuse: false
