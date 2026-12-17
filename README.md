@@ -1,5 +1,7 @@
 # RAGLight
 
+[![Downloads](https://static.pepy.tech/personalized-badge/raglight?period=total&units=international_system&left_color=grey&right_color=red&left_text=Downloads)](https://pepy.tech/projects/raglight)
+
 RAGLight 4 is a small, typed Python toolkit for composing classic and agentic
 retrieval-augmented generation pipelines. The core package has no third-party
 runtime dependency: applications inject an LLM, an embedding model, a vector
