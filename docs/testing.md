@@ -52,6 +52,26 @@ End-to-end does not mean live cloud access. Default E2E tests use deterministic
 fakes and an in-process HTTP client. Live-provider smoke tests are opt-in and
 must be labeled, documented, and excluded from required offline CI.
 
+### Live-model smoke test
+
+Fakes cannot show whether a real model follows the planner's JSON protocol,
+cites its evidence, or stops within `max_steps`. `scripts/smoke_real_llm.py`
+ingests a small fictional corpus into a temporary Chroma store and checks, by
+keyword, classic `agenerate` and `astream` answers, a multi-hop agentic
+question, and a scoped agentic question whose sources must stay in scope:
+
+```bash
+make smoke-real-llm SMOKE_ARGS="--chat-model llama3.1:8b --repeat 3"
+# any OpenAI-compatible endpoint:
+make smoke-real-llm SMOKE_ARGS="--provider openai --chat-model gpt-4.1-mini \
+    --embedding-model text-embedding-3-small"
+```
+
+It prints a pass rate per case and exits with status 1 when a case falls below
+`--min-pass-rate` (default 1.0), or 2 when the provider is unreachable. It is
+never part of `make check`. Its harness is covered offline by
+`tests/integration/test_smoke_script.py`.
+
 ## Choosing coverage
 
 | Change | Unit | Contract | Integration | E2E |

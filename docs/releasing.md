@@ -12,6 +12,9 @@ issues will expand it into a complete release playbook.
 - The wheel installs and `import raglight` succeeds in an isolated environment.
 - Each documented optional extra is validated by its CI matrix.
 - Public API and deprecation documentation match the release.
+- `make smoke-real-llm` passes with the documented default local model, and
+  with `--repeat 3` for the release candidate.
+- `CHANGELOG.md` has a section for the version.
 
 Run locally:
 

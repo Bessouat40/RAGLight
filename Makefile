@@ -33,6 +33,9 @@ lint:
 typecheck:
 	uv run mypy scripts src/raglight/agentic src/raglight/contracts src/raglight/models src/raglight/pipeline src/raglight/registry.py
 
+smoke-real-llm:
+	PYTHONPATH=src uv run --all-extras python scripts/smoke_real_llm.py $(SMOKE_ARGS)
+
 package-check:
 	uv run python scripts/check_wheel.py
 
