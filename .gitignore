@@ -107,3 +107,6 @@ cython_debug/
 
 # System files
 Thumbs.db
+
+# Persistent index of scripts/smoke_real_llm.py --corpus raglight
+.raglight-smoke/
