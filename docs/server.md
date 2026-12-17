@@ -199,7 +199,8 @@ all of them.
        options: {num_predict: 1024, reasoning: false, client_kwargs: {timeout: 120}}
    ```
 
-   OpenAI-compatible providers take `max_tokens` and a client `timeout`.
+   The other built-in LLM adapters do not forward generation options, so
+   cap their output on the provider side or register a custom LLM.
    Thinking models can reason for minutes before their first token: turn
    reasoning off or bound it.
 2. **Server deadlines** (`limits`). A classic or agentic answer that takes
