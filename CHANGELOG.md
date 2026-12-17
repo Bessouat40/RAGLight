@@ -3,7 +3,7 @@
 All notable changes to RAGLight are documented here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [4.0.0] - Unreleased
+## [4.0.0] - 2026-12-17
 
 RAGLight 4 is a rewrite around a small, typed core. It is a breaking release:
 there are no compatibility shims for v3. Follow the
