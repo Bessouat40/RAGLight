@@ -44,8 +44,7 @@ class LLMPlannerAgent:
                 extra_sources = [
                     {"page_content": source.page_content, "metadata": source.metadata}
                     for source in result.sources
-                    if result.tool_name != "retrieve"
-                    or source.page_content not in result.content
+                    if source.page_content not in result.content
                 ]
                 if extra_sources:
                     observation["sources"] = extra_sources

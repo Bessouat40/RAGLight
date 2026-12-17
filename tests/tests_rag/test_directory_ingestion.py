@@ -56,9 +56,9 @@ class RecordingStore:
         self.add_documents(documents)
         self.match = match
 
-    def has_documents(self, *, match):
+    def get_documents(self, *, match=None, limit):
         self.lookups.append(match)
-        return any(matches(document.metadata, match) for document in self.documents)
+        return [d for d in self.documents if matches(d.metadata, match)][:limit]
 
     def similarity_search(self, question, k=5):
         return self.documents[:k]
@@ -242,7 +242,7 @@ class DirectoryIngestionTests(unittest.TestCase):
 
     def test_store_lookup_failures_are_reported_per_file(self):
         class FailingLookupStore(RecordingStore):
-            def has_documents(self, *, match):
+            def get_documents(self, *, match=None, limit):
                 raise RuntimeError("lookup unavailable")
 
         with tempfile.TemporaryDirectory() as directory:
@@ -537,6 +537,28 @@ class DirectoryIngestionTests(unittest.TestCase):
         self.assertEqual(str(path), document.metadata["source"])
         self.assertEqual("['custom', '.txt']", document.metadata["tags"])
         self.assertRegex(document.metadata["content_hash"], r"^[0-9a-f]{64}$")
+
+    def test_chunks_are_numbered_in_processor_order(self):
+        class Processor:
+            def process(self, file_path, chunk_size, chunk_overlap):
+                return {
+                    "chunks": [
+                        Document("first", {"chunk_index": 99}),
+                        Document("second"),
+                        Document("third"),
+                    ]
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "document.txt").touch()
+            store = RecordingStore()
+            build_pipeline(store, processor_registry(txt=Processor())).ingest(
+                [FolderSource(path=directory)]
+            )
+
+        self.assertEqual(
+            [0, 1, 2], [doc.metadata["chunk_index"] for doc in store.documents]
+        )
 
     def test_same_orchestration_supports_distinct_store_implementations(self):
         with tempfile.TemporaryDirectory() as directory:

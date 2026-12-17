@@ -43,8 +43,8 @@ class InMemoryStore:
         ]
         self.add_documents(documents)
 
-    def has_documents(self, *, match):
-        return False
+    def get_documents(self, *, match=None, limit):
+        return []
 
     def similarity_search(self, question, k=5):
         matches = [

@@ -17,7 +17,8 @@ RAGLight v4 exposes `raglight.agentic.AgenticPipeline` as a sibling of
 no agentic mode flag.
 
 The agentic runtime owns structural `Agent` and `AgentTool` contracts, a tool
-registry, the built-in retrieval tool, the LLM-backed JSON planner, bounded
+registry, the built-in retrieval and knowledge-base exploration tools, the
+LLM-backed JSON planner, bounded
 execution, and isolated sessions. Every decision consumes one configured
 step. Tool failures become observations; invalid decisions from the built-in
 planner become validation feedback. The built-in planner reserves its last

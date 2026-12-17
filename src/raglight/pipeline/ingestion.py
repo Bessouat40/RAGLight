@@ -47,7 +47,7 @@ def ingest_folders(
     if not isinstance(vector_store, IngestionVectorStore):
         raise TypeError(
             "directory ingestion requires a vector store with add_documents, "
-            "replace_documents, and has_documents"
+            "replace_documents, and get_documents"
         )
 
     replace_fields: tuple[str, ...] = ()
@@ -102,10 +102,13 @@ def ingest_folders(
 
             if skip_unchanged:
                 try:
-                    unchanged = vector_store.has_documents(
-                        match=And(
-                            Eq("source", str(path)),
-                            Eq("content_hash", content_hash),
+                    unchanged = bool(
+                        vector_store.get_documents(
+                            match=And(
+                                Eq("source", str(path)),
+                                Eq("content_hash", content_hash),
+                            ),
+                            limit=1,
                         )
                     )
                 except Exception as error:
@@ -267,13 +270,14 @@ def _prepare_chunks(
 
     normalized: list[Document] = []
     matches: dict[Identity, RetrievalFilter] = {}
-    for chunk in chunks:
+    for chunk_index, chunk in enumerate(chunks):
         if not isinstance(chunk, Document):
             raise TypeError("document processor chunks must be Document values")
         metadata = {
             **chunk.metadata,
             "source": str(path),
             "content_hash": content_hash,
+            "chunk_index": chunk_index,
         }
         if replace_fields and all(field in metadata for field in replace_fields):
             terms = _replacement_terms(metadata, replace_fields)

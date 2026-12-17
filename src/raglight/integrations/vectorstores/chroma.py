@@ -140,17 +140,27 @@ class ChromaVectorStore(VectorStoreAdapter):
             self.collection.delete(ids=previous_ids[start : start + batch_size])
         self._invalidate_bm25()
 
-    def has_documents(self, *, match: RetrievalFilter) -> bool:
-        match = normalize_retrieval_filter(match)
-        if isinstance(match, MatchNone):
-            return False
-        candidates = self.collection.get(
-            where=_required_chroma_filter(match), include=["metadatas"]
+    def get_documents(
+        self, *, match: RetrievalFilter | None = None, limit: int
+    ) -> List[Document]:
+        _validate_limit(limit)
+        if match is not None:
+            match = normalize_retrieval_filter(match)
+            if isinstance(match, MatchNone):
+                return []
+        result = self.collection.get(
+            where=_to_chroma_filter(match),
+            limit=limit,
+            include=["documents", "metadatas"],
         )
-        return any(
-            matches_replacement(metadata or {}, match)
-            for metadata in candidates["metadatas"] or []
-        )
+        return [
+            Document(text or "", metadata or {})
+            for text, metadata in zip(
+                result.get("documents") or [],
+                result.get("metadatas") or [],
+                strict=True,
+            )
+        ]
 
     @override
     def add_class_documents(self, documents: List[Document]) -> None:
@@ -280,6 +290,11 @@ def _to_chroma_filter(
             ]
         }
     raise ValueError("MatchNone must be handled before Chroma filter translation")
+
+
+def _validate_limit(limit: int) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("limit must be a positive integer")
 
 
 def _required_chroma_filter(retrieval_filter: RetrievalFilter) -> Dict[str, Any]:

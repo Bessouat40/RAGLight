@@ -207,9 +207,11 @@ Replacement is not transactional: a failure after writing can leave duplicates. 
 you rely on replacement semantics. Qdrant reserves `page_content` for stored
 text and does not support double quotes in replacement field names.
 
-Every chunk also receives a `content_hash` metadata field: a SHA-256 of the
-file bytes and the source's `chunk_size` and `chunk_overlap`. Like `source`,
-it overrides a value supplied by the processor. Pass `skip_unchanged=True` to
+Every chunk also receives two more metadata fields, which override values
+supplied by the processor, like `source`. `chunk_index` is the chunk's 0-based
+position in the processor output; agents use it to read a document in order.
+`content_hash` is a SHA-256 of the file bytes and the source's `chunk_size`
+and `chunk_overlap`. Pass `skip_unchanged=True` to
 skip a file whose `source` and `content_hash` already exist in the store,
 before it is parsed or embedded:
 
@@ -234,10 +236,12 @@ safe error messages. Processing and indexing failures are isolated per file.
 `to_dict()` produces a transport-friendly value for future delivery layers.
 
 The configured vector store must implement `IngestionVectorStore`, which adds
-`add_documents(documents)`, `replace_documents(documents, *, match)`, and
-`has_documents(*, match)` to the retrieval contract. A store missing any of
-them raises `TypeError` even when `replace_on` and `skip_unchanged` are
-omitted. `from_config(...)`
+`add_documents(documents)` and `replace_documents(documents, *, match)` to
+`BrowsableVectorStore`. `BrowsableVectorStore.get_documents(*, match=None,
+limit)` lists at most `limit` stored chunks matching `match`, with the same
+filter semantics as `similarity_search` and no guaranteed order. A store
+missing any of these methods raises `TypeError` even when `replace_on` and
+`skip_unchanged` are omitted. `from_config(...)`
 automatically uses the supplied registries for ingestion. Direct construction
 must pass a document-processor registry explicitly so importing the core never
 loads optional parsing packages.
@@ -316,7 +320,8 @@ inherit from a RAGLight base class and need no registration.
 | `LLM` | `generate(input)`, `generate_streaming(input)` |
 | `EmbeddingModel` | `embed_documents(texts)`, `embed_query(text)` |
 | `VectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)` |
-| `IngestionVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `add_documents(documents)`, `replace_documents(documents, *, match)`, `has_documents(*, match)` |
+| `BrowsableVectorStore` | `similarity_search(question, k=5, *, retrieval_filter=None)`, `get_documents(*, match=None, limit)` |
+| `IngestionVectorStore` | `BrowsableVectorStore` methods, `add_documents(documents)`, `replace_documents(documents, *, match)` |
 | `Reranker` | `rerank(question, documents, top_k)` |
 | `DocumentProcessor` | `process(file_path, chunk_size, chunk_overlap)` |
 | `Tracer` | `observe(name=..., as_type=..., input=..., metadata=..., trace_id=...)` |
@@ -444,13 +449,28 @@ response = agentic.generate("Investigate and answer the question")
 ```
 
 `retrieve` is always registered and cannot be replaced by a custom tool. It
-accepts `query` and an optional `top_k`, searches the injected `VectorStore`,
-and applies the optional `Reranker`. `AgenticPipeline.generate()` and
-`agenerate()` accept `retrieval_filter`; the runtime binds that server-supplied
-scope to every invocation of the built-in retrieval tool, and the agent cannot
-override it through tool arguments. When available, `retrieve` labels excerpts
-with their `source` metadata. `RAGResponse.sources` retains distinct documents
-in their first-seen order.
+accepts `query`, an optional `top_k`, and an optional `filter`, searches the
+injected `VectorStore`, and applies the optional `Reranker`. `filter` is an
+object of exact metadata values, such as `{"source": "/kb/guide.md"}` to
+search one document; a list value such as `{"version": [3, 4]}` matches any
+of its items. Each result shows its metadata, except `content_hash`.
+
+When the vector store implements `BrowsableVectorStore`, as Chroma and Qdrant
+do, two more built-in tools let the agent explore the knowledge base:
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `describe_knowledge_base` | none | Documents with chunk counts, and metadata fields with up to five example values. Scans at most 2,000 chunks and says when the result is incomplete. |
+| `read_document` | `source`, optional `start` (default 0) and `count` (default 5, at most 20) | Consecutive chunks of one document ordered by `chunk_index`, to read around a retrieved chunk or from the start. |
+
+These names are reserved when the tools are registered. `AgenticPipeline.generate()`
+and `agenerate()` accept `retrieval_filter`; the runtime combines that
+server-supplied scope with every built-in tool call, including the agent's
+`filter` and `source`, so the agent can narrow its view but never leave the
+scope. `RAGResponse.sources` retains distinct documents in their first-seen
+order, including chunks read with `read_document`. Exploration uses steps:
+raise `max_steps` when the agent should describe, search, and read before
+answering.
 
 The default `LLMPlannerAgent` sends the question, available tool schemas,
 history, and completed observations to the injected `LLM`. Each response must

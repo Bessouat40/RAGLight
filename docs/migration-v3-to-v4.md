@@ -281,8 +281,9 @@ reindexing the same path, pass `replace_on=["source"]`. For a custom identity,
 populate those fields in `Document.metadata` and pass their names instead.
 To skip files whose content and chunk settings are unchanged, also pass
 `skip_unchanged=True`. Custom stores used for ingestion must implement
-`add_documents`, `replace_documents`, and `has_documents` on
-`IngestionVectorStore`. Retrieval-only stores are unchanged.
+`get_documents` from `BrowsableVectorStore`, plus `add_documents` and
+`replace_documents` on `IngestionVectorStore`. Retrieval-only stores are
+unchanged; with them, agents only get the `retrieve` tool.
 
 ## Compatibility
 

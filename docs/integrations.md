@@ -74,9 +74,12 @@ incoming chunks even when they do not have a replacement identity. Keep
 secondary search indexes in sync, or invalidate them and rebuild on next use
 rather than rescanning the collection on every call. Do not remove old chunks
 if the new write fails.
-In `IngestionVectorStore.has_documents`, return whether at least one stored
-chunk matches with the same exact scalar types as replacement: `1`, `1.0`,
-and `True` are different values. Return `False` for `MatchNone`.
+In `BrowsableVectorStore.get_documents`, apply `match` exactly as
+`similarity_search` applies `retrieval_filter`, treat `None` as every chunk,
+return `[]` for `MatchNone`, and return at most `limit` chunks with their
+metadata. Reject a `limit` below one. Agents rely on it to list documents and
+read them in `chunk_index` order, so it must not return a partial chunk set
+for a matching document when the limit is not reached.
 
 ## Pull request checklist
 

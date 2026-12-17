@@ -60,8 +60,8 @@ class InMemoryIngestionStore:
     def similarity_search(self, question, k=5):
         return self.documents[:k]
 
-    def has_documents(self, *, match):
-        return False
+    def get_documents(self, *, match=None, limit):
+        return []
 
     def replace_documents(self, documents, *, match):
         assert isinstance(match, Eq)

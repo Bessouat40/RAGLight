@@ -170,23 +170,33 @@ class QdrantVectorStore(VectorStoreAdapter):
         )
         self._invalidate_bm25()
 
-    def has_documents(self, *, match: RetrievalFilter) -> bool:
-        match = normalize_retrieval_filter(match)
-        if isinstance(match, MatchNone):
-            return False
-        return any(
-            matches_replacement(record.payload or {}, match)
-            for record in self._scroll(_to_qdrant_filter(match, literal_fields=True))
-        )
+    def get_documents(
+        self, *, match: RetrievalFilter | None = None, limit: int
+    ) -> List[Document]:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        if match is not None:
+            match = normalize_retrieval_filter(match)
+            if isinstance(match, MatchNone):
+                return []
+        documents: List[Document] = []
+        for record in self._scroll(_to_qdrant_filter(match), page_size=limit):
+            if record.payload and "page_content" in record.payload:
+                documents.append(self._document_from_payload(record.payload))
+                if len(documents) == limit:
+                    break
+        return documents
 
-    def _scroll(self, match: Filter | None = None) -> Iterator[Record]:
+    def _scroll(
+        self, match: Filter | None = None, *, page_size: int = 1000
+    ) -> Iterator[Record]:
         offset = None
         while True:
             records, offset = self.client.scroll(
                 collection_name=self.collection_name,
                 scroll_filter=match,
                 offset=offset,
-                limit=1000,
+                limit=min(page_size, 1000),
                 with_payload=True,
                 with_vectors=False,
             )

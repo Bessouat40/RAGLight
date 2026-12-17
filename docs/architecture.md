@@ -51,6 +51,7 @@ import them.
   session; it is never pipeline or global state.
 - a requested retrieval scope reaches every built-in retrieval operation or
   fails closed; it is never silently replaced by an unrestricted search.
+  Agent tool arguments can only narrow that scope, never widen it.
 
 These rules are executable in `scripts/check_architecture.py` and
 `tests/architecture/`.

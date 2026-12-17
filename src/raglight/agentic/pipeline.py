@@ -10,7 +10,14 @@ from time import perf_counter
 from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
-from ..contracts import EmbeddingModel, LLM, Reranker, Tracer, VectorStore
+from ..contracts import (
+    BrowsableVectorStore,
+    EmbeddingModel,
+    LLM,
+    Reranker,
+    Tracer,
+    VectorStore,
+)
 from ..models import (
     Document,
     ExecutionEvent,
@@ -29,7 +36,13 @@ from .models import (
 )
 from .planner import AgentDecisionError, LLMPlannerAgent
 from .session import AgenticSession
-from .tools import RetrievalTool, ToolRegistry
+from .tools import (
+    SCOPED_TOOLS,
+    KnowledgeBaseDescriptionTool,
+    ReadDocumentTool,
+    RetrievalTool,
+    ToolRegistry,
+)
 
 ResultT = TypeVar("ResultT")
 Params = ParamSpec("Params")
@@ -67,6 +80,9 @@ class AgenticPipeline:
         self._tools.register(
             RetrievalTool(vector_store, top_k=top_k, reranker=reranker)
         )
+        if isinstance(vector_store, BrowsableVectorStore):
+            self._tools.register(KnowledgeBaseDescriptionTool(vector_store))
+            self._tools.register(ReadDocumentTool(vector_store))
         for tool in tools:
             self._tools.register(tool)
 
@@ -274,7 +290,7 @@ class AgenticPipeline:
                 try:
                     tool = self._tools.get(decision.tool_name)
                     tool_result: ToolResult | Awaitable[ToolResult]
-                    if isinstance(tool, RetrievalTool):
+                    if isinstance(tool, SCOPED_TOOLS):
                         tool_result = await self._call_builtin(
                             offload,
                             tool.run_scoped,

@@ -195,7 +195,10 @@ response = pipeline.generate("Use the knowledge base and weather tool to answer"
 ```
 
 The built-in `retrieve` tool uses the injected vector store and optional
-reranker. The default planner asks the injected LLM for strict JSON decisions.
+reranker, and accepts a metadata `filter` to search one document or version.
+With Chroma or Qdrant, the agent also gets `describe_knowledge_base`, to see
+which documents and metadata fields exist, and `read_document`, to read the
+chunks around a promising result. The default planner asks the injected LLM for strict JSON decisions.
 Pass `agent=my_agent` to replace it with any object implementing the structural
 `Agent.decide(context)` contract; no inheritance or framework adapter is
 required. Tool failures become observations that the agent can recover from,

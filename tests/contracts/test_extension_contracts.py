@@ -11,6 +11,7 @@ import unittest
 
 import raglight.contracts as contracts
 from raglight.contracts import (
+    BrowsableVectorStore,
     DocumentProcessor,
     EmbeddingModel,
     IngestionVectorStore,
@@ -59,8 +60,10 @@ class CustomIngestionVectorStore(CustomVectorStore):
     ) -> None:
         self.documents = list(documents)
 
-    def has_documents(self, *, match: RetrievalFilter) -> bool:
-        return bool(getattr(self, "documents", []))
+    def get_documents(
+        self, *, match: RetrievalFilter | None = None, limit: int
+    ) -> list[Document]:
+        return list(getattr(self, "documents", []))[:limit]
 
 
 class CustomReranker:
@@ -93,6 +96,7 @@ class ExtensionContractTests(unittest.TestCase):
     def test_contract_namespace_exports_only_supported_extension_points(self):
         self.assertEqual(
             [
+                "BrowsableVectorStore",
                 "DocumentProcessor",
                 "EmbeddingModel",
                 "IngestionVectorStore",
@@ -110,6 +114,7 @@ class ExtensionContractTests(unittest.TestCase):
             (CustomLLM(), LLM),
             (CustomEmbeddingModel(), EmbeddingModel),
             (CustomVectorStore(), VectorStore),
+            (CustomIngestionVectorStore(), BrowsableVectorStore),
             (CustomIngestionVectorStore(), IngestionVectorStore),
             (CustomReranker(), Reranker),
             (CustomDocumentProcessor(), DocumentProcessor),
@@ -211,7 +216,7 @@ class BuiltInContractTests(unittest.TestCase):
                 ("similarity_search", ("question", 3), {"retrieval_filter": None}),
                 ("add_documents", ([],), {}),
                 ("replace_documents", ([],), {"match": Eq("source", "notes.txt")}),
-                ("has_documents", (), {"match": Eq("source", "notes.txt")}),
+                ("get_documents", (), {"match": Eq("source", "notes.txt"), "limit": 1}),
             ),
         )
 

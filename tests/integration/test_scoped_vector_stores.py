@@ -152,7 +152,7 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 new_chunk = next(doc for doc in found if doc.page_content == "new one")
                 self.assertEqual(str(path), new_chunk.metadata["source"])
 
-    def test_unchanged_files_are_skipped_and_lookups_match_exact_types(self):
+    def test_unchanged_files_are_skipped_and_chunks_can_be_listed(self):
         class Processor:
             def __init__(self):
                 self.calls = 0
@@ -198,7 +198,9 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 path.write_text("version one", encoding="utf-8")
                 source = FolderSource(path=files)
 
-                self.assertFalse(store.has_documents(match=Eq("source", str(path))))
+                self.assertEqual(
+                    [], store.get_documents(match=Eq("source", str(path)), limit=5)
+                )
                 pipeline.ingest([source], replace_on=["source"], skip_unchanged=True)
                 skipped = pipeline.ingest(
                     [source], replace_on=["source"], skip_unchanged=True
@@ -208,16 +210,35 @@ class ScopedVectorStoreIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(1, processor.calls)
 
-                self.assertTrue(store.has_documents(match=Eq("id", 1)))
-                self.assertFalse(store.has_documents(match=Eq("id", 1.0)))
-                self.assertFalse(store.has_documents(match=Eq("id", True)))
-                self.assertFalse(store.has_documents(match=MatchNone()))
+                store.add_documents(
+                    [Document(f"extra {i}", {"source": "other"}) for i in range(3)]
+                )
+                listed = store.get_documents(match=Eq("source", str(path)), limit=5)
+                self.assertEqual(["version one"], [d.page_content for d in listed])
+                self.assertEqual(
+                    {"source": str(path), "id": 1, "chunk_index": 0},
+                    {
+                        key: value
+                        for key, value in listed[0].metadata.items()
+                        if key != "content_hash"
+                    },
+                )
+                self.assertEqual(2, len(store.get_documents(limit=2)))
+                self.assertEqual(4, len(store.get_documents(limit=10)))
+                self.assertEqual([], store.get_documents(match=MatchNone(), limit=5))
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    store.get_documents(limit=0)
 
                 path.write_text("version two", encoding="utf-8")
                 pipeline.ingest([source], replace_on=["source"], skip_unchanged=True)
                 self.assertEqual(
                     ["version two"],
-                    [doc.page_content for doc in store.similarity_search("v", k=10)],
+                    [
+                        doc.page_content
+                        for doc in store.get_documents(
+                            match=Eq("source", str(path)), limit=10
+                        )
+                    ],
                 )
 
     def test_replacement_defers_the_lexical_rebuild_to_the_next_search(self):
