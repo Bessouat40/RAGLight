@@ -379,6 +379,20 @@ class CitationTests(unittest.TestCase):
 
         self.assertEqual([1, 3], response.metadata["cited_sources"])
 
+    def test_grouped_citations_are_reported(self):
+        agent = ScriptedAgent(
+            call("retrieve", query="part", top_k=3),
+            AgentDecision.final("Both hold [1, 3]; see also [2;1] but not [x, 2]."),
+        )
+        response = AgenticPipeline(
+            llm=FakeLLM(),
+            embeddings=FakeEmbeddings(),
+            vector_store=BrowsableStore(),
+            agent=agent,
+        ).generate("question")
+
+        self.assertEqual([1, 2, 3], response.metadata["cited_sources"])
+
     def test_default_step_budget_leaves_room_to_explore(self):
         response = AgenticPipeline(
             llm=FakeLLM(), embeddings=FakeEmbeddings(), vector_store=BrowsableStore()

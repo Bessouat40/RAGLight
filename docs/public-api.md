@@ -548,7 +548,8 @@ are numbered too and listed in `ToolObservation.citations`.
 `RAGResponse.sources` holds every distinct chunk in citation order, so
 `sources[n - 1]` is citation `[n]`. The default planner asks the final answer
 to cite `[n]`, and `response.metadata["cited_sources"]` lists the valid
-numbers the answer cites, in ascending order:
+numbers the answer cites, in ascending order. Grouped citations such as
+`[1, 3]` or `[2;1]` count as well:
 
 ```python
 response = agentic.generate("How are refunds approved?")

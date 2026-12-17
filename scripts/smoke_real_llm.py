@@ -169,7 +169,7 @@ async def run_case(
             answer = response.answer
             steps = int(response.metadata.get("steps", 0))
             if not response.metadata.get("cited_sources"):
-                problems.append("the answer cites no evidence")
+                problems.append(f"the answer cites no evidence: {answer[:300]!r}")
             if steps > max_steps:
                 problems.append(f"used {steps} steps for a limit of {max_steps}")
     except AgenticExecutionError as error:

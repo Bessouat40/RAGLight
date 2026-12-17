@@ -71,7 +71,9 @@ class SmokeScriptTests(unittest.TestCase):
         self.assertEqual({case.name: 0.0 for case in smoke.CASES}, report.pass_rates())
         self.assertEqual(2 * len(smoke.CASES), len(report.outcomes))
         agentic = next(o for o in report.outcomes if o.case == "agentic: multi-hop")
-        self.assertIn("the answer cites no evidence", agentic.problems)
+        self.assertTrue(
+            any(p.startswith("the answer cites no evidence") for p in agentic.problems)
+        )
         self.assertTrue(any("missing kestrel" in p for p in agentic.problems))
 
     def test_spellings_of_a_fact_are_alternatives(self):
