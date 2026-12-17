@@ -16,6 +16,8 @@ the extras required by the integrations an application imports.
 | `documents` | PDF, text, code, and VLM processors | PyMuPDF, LangChain splitters |
 | `chroma` | Chroma vector storage | `chromadb`, `rank-bm25` |
 | `qdrant` | Qdrant vector storage | `qdrant-client`, `rank-bm25` |
+| `server` | `raglight serve` HTTP API | FastAPI, uvicorn, PyYAML, python-multipart |
+| `server-redis` | Redis sessions and jobs for several workers or replicas | `redis` |
 
 Extras compose:
 

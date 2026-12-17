@@ -23,6 +23,7 @@ Read the documents relevant to the change before editing code:
 | `docs/public-api.md` | Public API policy and compatibility expectations |
 | `docs/migration-v3-to-v4.md` | Authoritative migration map from legacy APIs |
 | `docs/error-handling.md` | Error ownership and actionable failures |
+| `docs/server.md` | `raglight serve` settings, HTTP contract, and operations |
 | `docs/releasing.md` | Package and release validation |
 | `docs/decisions/` | Architecture decision records |
 
@@ -36,7 +37,11 @@ src/raglight/
   contracts/             stable structural extension protocols
   models/                provider-independent data models
   pipeline/              classic RAG orchestration
+  agentic/               bounded agentic orchestration
   integrations/          optional provider adapters
+  server/                optional HTTP delivery (raglight serve)
+  cli.py                 the raglight command
+deploy/                   Dockerfile companions: compose stack and example settings
 tests/                    existing unit and component tests
 tests/architecture/       executable dependency guardrails
 tests/integration/        cross-component tests

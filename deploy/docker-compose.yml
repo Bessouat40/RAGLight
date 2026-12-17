@@ -1,0 +1,48 @@
+# Local stack: RAGLight API, Ollama, Qdrant, Redis.
+#   export RAGLIGHT_ADMIN_KEY=... RAGLIGHT_ACME_KEY=...
+#   docker compose -f deploy/docker-compose.yml up --build
+#   docker compose -f deploy/docker-compose.yml exec ollama ollama pull qwen3.5:4b
+#   docker compose -f deploy/docker-compose.yml exec ollama ollama pull nomic-embed-text
+services:
+  raglight:
+    build: ..
+    ports: ["8000:8000"]
+    environment:
+      RAGLIGHT_ADMIN_KEY: ${RAGLIGHT_ADMIN_KEY:?set RAGLIGHT_ADMIN_KEY}
+      RAGLIGHT_ACME_KEY: ${RAGLIGHT_ACME_KEY:?set RAGLIGHT_ACME_KEY}
+      OLLAMA_URL: http://ollama:11434
+      QDRANT_HOST: qdrant
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./raglight.yaml:/config/raglight.yaml:ro
+      - raglight-data:/data
+    depends_on:
+      redis: {condition: service_healthy}
+      qdrant: {condition: service_started}
+      ollama: {condition: service_started}
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes: [ollama:/root/.ollama]
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    volumes: [qdrant:/qdrant/storage]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+    restart: unless-stopped
+
+volumes:
+  raglight-data:
+  ollama:
+  qdrant:
+  redis:

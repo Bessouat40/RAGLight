@@ -291,6 +291,13 @@ chunks) on `IngestionVectorStore`. Pass `prune=True` to `ingest` to delete
 chunks of files removed from a folder, or call `pipeline.delete(match=...)`. Retrieval-only stores are
 unchanged; with them, agents only get the `retrieve` tool.
 
+## CLI and REST API
+
+The v3 CLI and REST API server are replaced by `raglight serve`
+(`pip install "raglight[server]"`), configured by one settings file and
+protected by API keys. Its endpoints and payloads differ from v3; see
+[Running the RAGLight server](server.md).
+
 ## Compatibility
 
 v4 does not provide compatibility shims for v3 deep imports, builders,

@@ -378,6 +378,19 @@ See
 [`examples/extending/registry_configuration.py`](examples/extending/registry_configuration.py)
 for an offline custom-registry example.
 
+## HTTP server
+
+`raglight serve` deploys a pipeline as an authenticated HTTP API with
+per-tenant scoping, sessions, streaming, and document upload:
+
+```bash
+pip install "raglight[server,ollama,qdrant,documents]"
+raglight serve --config deploy/raglight.yaml
+```
+
+`deploy/docker-compose.yml` runs it with Ollama, Qdrant, and Redis. See
+[docs/server.md](docs/server.md) for settings, endpoints, and operations.
+
 ## Architecture
 
 Dependencies point inward:

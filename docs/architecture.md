@@ -30,6 +30,7 @@ through protocols and never import a concrete provider or each other.
 | `raglight.pipeline` | Stateless classic orchestration and isolated sessions |
 | `raglight.agentic` | Bounded agentic orchestration, tools, and isolated sessions |
 | `raglight.integrations` | Optional provider adapters and SDK translation |
+| `raglight.server` | Optional HTTP delivery: auth, scoping, sessions, jobs ([server.md](server.md)) |
 
 `raglight.RAGPipeline` and `raglight.PipelineConfig` are the root facade.
 Internal implementation modules are not public merely because Python can
@@ -138,8 +139,10 @@ and hybrid modes apply the scope to the lexical index themselves, using the
 metadata stored with each indexed chunk and exact, fail-closed matching.
 
 The v3 agentic runtime, API server, CLI, and UI were removed during the v4
-break. The current agentic runtime was rebuilt on v4 boundaries; future
-delivery applications must follow the same rule rather than restore v3 code.
+break. The agentic runtime and the `raglight serve` HTTP server (ADR 0007)
+were rebuilt on v4 boundaries: the server only calls the public pipeline API,
+derives the retrieval scope from the authenticated caller, and is never
+imported by core, pipeline, or agentic code.
 
 ## Integration rules
 

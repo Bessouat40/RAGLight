@@ -1,0 +1,10 @@
+.git
+.venv
+**/__pycache__
+.raglight-smoke
+raglight-data
+dist
+build
+*.egg-info
+.mypy_cache
+.ruff_cache
