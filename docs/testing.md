@@ -67,6 +67,18 @@ make smoke-real-llm SMOKE_ARGS="--provider openai --chat-model gpt-4.1-mini \
     --embedding-model text-embedding-3-small"
 ```
 
+`--corpus raglight` asks eight questions about RAGLight's own `src/raglight`,
+`docs`, and `examples` instead: about a hundred files with look-alike names,
+multi-hop questions, a question about the removed v3 server whose remembered
+answer must not appear, and a question scoped to `examples/` that must not leak
+an answer from elsewhere. Expected values are read from the code at start-up,
+and an agentic answer must cite the file that holds the fact. Its index is kept
+in `.raglight-smoke/`, so later runs only reindex changed files:
+
+```bash
+make smoke-real-llm SMOKE_ARGS="--chat-model qwen3.5:4b --corpus raglight"
+```
+
 It prints a pass rate per case and exits with status 1 when a case falls below
 `--min-pass-rate` (default 1.0), or 2 when the provider is unreachable. It is
 never part of `make check`. Its harness is covered offline by
