@@ -22,7 +22,9 @@ pipeline:
     options:
       collection_name: raglight
       host: ${QDRANT_HOST:-localhost}
-      search_type: hybrid
+      # Lexical (bm25, hybrid) indexes live in each process: with several
+      # workers or replicas they go stale. Use semantic there.
+      search_type: semantic
 
 agent:
   enabled: true

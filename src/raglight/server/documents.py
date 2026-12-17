@@ -18,7 +18,6 @@ import re
 import shutil
 import time
 from typing import Any
-from uuid import uuid4
 
 from ..models import And, Eq, FolderSource, RetrievalFilter
 from .auth import Principal
@@ -91,17 +90,18 @@ class DocumentService:
             raise InvalidFileName("send at least one file")
         if len(set(names)) != len(names):
             raise InvalidFileName("each file name may appear only once")
-        incoming = self._data_dir / "incoming" / uuid4().hex
-        incoming.mkdir(parents=True)
+        job = Job.new(principal.namespace, "upload", names)
+        # Files wait in a private staging folder; the job moves them into the
+        # caller's folder only once it holds that folder's lock, so a running
+        # job never sees a file change under it.
+        staging = self._data_dir / "incoming" / job.id
+        staging.mkdir(parents=True)
         try:
             for upload in files:
-                await self._receive(upload, incoming / upload.name)
-            folder = self.folder(principal)
-            folder.mkdir(parents=True, exist_ok=True)
-            for name in names:
-                os.replace(incoming / name, folder / name)
-        finally:
-            shutil.rmtree(incoming, ignore_errors=True)
+                await self._receive(upload, staging / upload.name)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         source = FolderSource(
             path=self.folder(principal),
             chunk_size=self._settings.chunk_size,
@@ -109,9 +109,10 @@ class DocumentService:
             metadata=dict(principal.scope),
         )
         return await self._start(
-            Job.new(principal.namespace, "upload", names),
+            job,
             [source],
             lock=f"uploads:{principal.namespace}",
+            staging=staging,
         )
 
     async def _receive(self, upload: Upload, target: Path) -> None:
@@ -144,18 +145,41 @@ class DocumentService:
             lock="sync",
         )
 
-    async def _start(self, job: Job, sources: list[FolderSource], *, lock: str) -> Job:
-        await self.jobs.save(job)
-        task = asyncio.create_task(self._run(job, sources, lock))
+    async def _start(
+        self,
+        job: Job,
+        sources: list[FolderSource],
+        *,
+        lock: str,
+        staging: Path | None = None,
+    ) -> Job:
+        try:
+            await self.jobs.save(job)
+        except BaseException:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
+        task = asyncio.create_task(self._run(job, sources, lock, staging))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return job
 
-    async def _run(self, job: Job, sources: list[FolderSource], lock: str) -> None:
+    async def _run(
+        self,
+        job: Job,
+        sources: list[FolderSource],
+        lock: str,
+        staging: Path | None,
+    ) -> None:
         try:
             async with self.jobs.namespace_lock(lock), self._slots:
                 job.status, job.started_at = "running", time.time()
                 await self.jobs.save(job)
+                if staging is not None:
+                    target = Path(sources[0].path)
+                    target.mkdir(parents=True, exist_ok=True)
+                    for name in job.files:
+                        os.replace(staging / name, target / name)
                 result = await asyncio.to_thread(
                     self._pipeline.ingest,
                     sources,
@@ -172,6 +196,8 @@ class DocumentService:
             job.status = "failed"
             job.error = f"{type(error).__name__}: {error}"[:1000]
         finally:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
             job.finished_at = time.time()
             try:
                 await asyncio.shield(self.jobs.save(job))
@@ -204,20 +230,28 @@ class DocumentService:
         ]
 
     async def delete(self, principal: Principal, name: str) -> int | None:
-        """Delete one uploaded file and its chunks; None if there is no such file."""
+        """Delete one uploaded file's chunks, then the file.
+
+        Chunks go first: if the vector store fails, the file stays and the
+        call can be retried. Deleting chunks whose file is already gone also
+        succeeds. Returns the number of chunks deleted, or None when there was
+        neither a file nor a chunk.
+        """
 
         path = self.folder(principal) / check_file_name(name)
+        match: RetrievalFilter = Eq("source", str(path))
+        scope = principal.retrieval_filter()
+        if isinstance(scope, And):
+            match = And(*scope.filters, match)
+        elif scope is not None:
+            match = And(scope, match)
         async with self.jobs.namespace_lock(f"uploads:{principal.namespace}"):
-            if not path.is_file():
-                return None
-            path.unlink()
-            match: RetrievalFilter = Eq("source", str(path))
-            scope = principal.retrieval_filter()
-            if isinstance(scope, And):
-                match = And(*scope.filters, match)
-            elif scope is not None:
-                match = And(scope, match)
-            return int(await asyncio.to_thread(self._pipeline.delete, match=match))
+            existed = path.is_file()
+            deleted = int(await asyncio.to_thread(self._pipeline.delete, match=match))
+            path.unlink(missing_ok=True)
+        if not existed and deleted == 0:
+            return None
+        return deleted
 
     async def close(self) -> None:
         for task in list(self._tasks):

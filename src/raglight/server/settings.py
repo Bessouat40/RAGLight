@@ -189,6 +189,15 @@ class ServerSettings:
                 "http.workers > 1 needs sessions.backend: redis, or each worker "
                 "process would keep its own sessions"
             )
+        store = settings.pipeline.vector_store
+        search_type = store.options.get("search_type") if store else None
+        if settings.http.workers > 1 and search_type in {"bm25", "hybrid"}:
+            raise ValueError(
+                f"pipeline.vector_store search_type {search_type} keeps its "
+                "lexical index in each process, so workers would return stale or "
+                "missing documents after another worker ingests or deletes; use "
+                "search_type: semantic with http.workers > 1, or one worker"
+            )
         return settings
 
 

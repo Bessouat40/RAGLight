@@ -12,6 +12,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from raglight.models import And, Eq, IngestionResult
+from raglight.integrations.vectorstores._base import matches_metadata
 from raglight.server.app import Services, create_app
 from raglight.server.auth import ApiKeyAuthenticator
 from raglight.server.documents import DocumentService
@@ -33,19 +34,21 @@ class IngestingPipeline(FakePipeline):
         self.ingested = []
         self.deleted = []
         self.ingest_error = None
+        self.delete_error = None
+        self.chunks = []
         self.gate = threading.Event()
         self.gate.set()
 
     def ingest(self, sources, *, replace_on=None, skip_unchanged=False, prune=False):
         self.gate.wait(5)
+        files = sorted(
+            path for source in sources for path in Path(source.path).iterdir()
+        )
         self.ingested.append(
             {
                 "sources": list(sources),
-                "files": sorted(
-                    path.name
-                    for source in sources
-                    for path in Path(source.path).iterdir()
-                ),
+                "files": [path.name for path in files],
+                "contents": {path.name: path.read_text() for path in files},
                 "replace_on": replace_on,
                 "skip_unchanged": skip_unchanged,
                 "prune": prune,
@@ -53,11 +56,20 @@ class IngestingPipeline(FakePipeline):
         )
         if self.ingest_error is not None:
             raise self.ingest_error
+        for source in sources:
+            for path in files:
+                if path.parent == Path(source.path):
+                    self.chunks.append({**source.metadata, "source": str(path)})
         return IngestionResult(discovered_count=1, processed_count=1, indexed_count=3)
 
     def delete(self, *, match):
         self.deleted.append(match)
-        return 3
+        if self.delete_error is not None:
+            raise self.delete_error
+        kept = [chunk for chunk in self.chunks if not matches_metadata(chunk, match)]
+        removed = len(self.chunks) - len(kept)
+        self.chunks = kept
+        return removed
 
 
 class DocumentTestCase(unittest.TestCase):
@@ -244,15 +256,69 @@ class ManageDocumentTests(DocumentTestCase):
             404,
             self.client.delete("/v1/documents/guide.md", headers=GLOBEX).status_code,
         )
+        self.assertEqual(1, len(self.pipeline.chunks))  # Another scope: untouched.
+        self.assertTrue(path.exists())
         response = self.client.delete("/v1/documents/guide.md", headers=ACME)
 
         self.assertEqual(204, response.status_code)
         self.assertFalse(path.exists())
         self.assertEqual(
-            [And(Eq("tenant", "acme"), Eq("source", str(path)))], self.pipeline.deleted
+            And(Eq("tenant", "acme"), Eq("source", str(path))),
+            self.pipeline.deleted[-1],
         )
+        self.assertEqual([], self.pipeline.chunks)
         response = self.client.delete("/v1/documents/guide.md", headers=ACME)
         self.assertEqual("document_not_found", response.json()["error"]["code"])
+
+    def test_a_failed_chunk_deletion_keeps_the_file_so_the_call_can_be_retried(self):
+        self.wait(self.upload().json()["id"])
+        path = self.pipeline.ingested[0]["sources"][0].path / "guide.md"
+        self.pipeline.delete_error = ConnectionError("qdrant down")
+
+        response = self.client.delete("/v1/documents/guide.md", headers=ACME)
+
+        self.assertEqual(503, response.status_code)
+        self.assertEqual("upstream_unavailable", response.json()["error"]["code"])
+        self.assertTrue(path.exists())
+        self.pipeline.delete_error = None
+        self.assertEqual(
+            204, self.client.delete("/v1/documents/guide.md", headers=ACME).status_code
+        )
+        self.assertFalse(path.exists())
+        self.assertEqual([], self.pipeline.chunks)
+
+    def test_chunks_left_behind_by_a_missing_file_can_still_be_deleted(self):
+        self.wait(self.upload().json()["id"])
+        path = self.pipeline.ingested[0]["sources"][0].path / "guide.md"
+        path.unlink()
+
+        response = self.client.delete("/v1/documents/guide.md", headers=ACME)
+
+        self.assertEqual(204, response.status_code)
+        self.assertEqual([], self.pipeline.chunks)
+
+    def test_an_upload_during_a_running_job_does_not_touch_the_files_it_reads(self):
+        self.pipeline.gate.clear()
+        first = self.upload(files=(("guide.md", b"version 1"),)).json()["id"]
+        deadline = time.monotonic() + 5
+        while (
+            self.client.get(f"/v1/jobs/{first}", headers=ACME).json()["status"]
+            != "running"
+        ):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+        second = self.upload(files=(("guide.md", b"version 2"),))
+        self.assertEqual(202, second.status_code)
+        self.pipeline.gate.set()
+        self.wait(first)
+        self.wait(second.json()["id"])
+
+        self.assertEqual(
+            ["version 1", "version 2"],
+            [call["contents"]["guide.md"] for call in self.pipeline.ingested],
+        )
+        self.assertEqual([], list((self.root / "data" / "incoming").iterdir()))
 
     def test_admins_sync_the_configured_folders_with_pruning(self):
         self.assertEqual(

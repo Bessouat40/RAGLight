@@ -607,6 +607,10 @@ def _add_routes(app: FastAPI, settings: ServerSettings) -> None:
             deleted = await _documents(services).delete(principal, name)
         except InvalidFileName as error:
             raise ApiError(422, "invalid_file_name", str(error)) from error
+        except (ConnectionError, TimeoutError) as error:
+            mapped = pipeline_error(error)
+            assert mapped is not None
+            raise mapped from error
         if deleted is None:
             raise ApiError(
                 404, "document_not_found", "No such document for this API key."

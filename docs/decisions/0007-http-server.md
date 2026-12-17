@@ -40,8 +40,12 @@ extra (`server-redis` for Redis) and started with `raglight serve`.
 
 - `pip install raglight[server]` gives a working backend; the base wheel is
   unchanged.
-- Multi-worker or multi-replica deployments need Redis and a vector store
-  server. The settings loader refuses several workers with memory sessions.
+- Multi-worker or multi-replica deployments need Redis, a vector store
+  server, semantic search, and a data directory shared by every replica. The
+  settings loader refuses several workers with memory sessions or with the
+  per-process `bm25` and `hybrid` indexes. Sharing lexical indexes (native
+  sparse vectors or distributed invalidation) and object storage for uploads
+  are left for later.
 - Jobs are not durable: a job running when its process stops is lost. A
   queue-backed runner can replace the in-process one behind `DocumentService`
   later without changing the HTTP contract.

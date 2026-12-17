@@ -220,5 +220,31 @@ class LimitSettingsTests(unittest.TestCase):
                     )
 
 
+class LexicalSearchWorkersTests(unittest.TestCase):
+    def settings(self, search_type, workers):
+        return ServerSettings.from_mapping(
+            {
+                "auth": {"allow_anonymous": True},
+                "pipeline": {
+                    "vector_store": {
+                        "name": "qdrant",
+                        "options": {"collection_name": "c", "search_type": search_type},
+                    }
+                },
+                "sessions": {"backend": "redis", "redis_url": "redis://cache/0"},
+                "http": {"workers": workers},
+            },
+            env={},
+        )
+
+    def test_lexical_indexes_are_per_process_so_one_worker_is_required(self):
+        for search_type in ("bm25", "hybrid"):
+            with self.subTest(search_type=search_type):
+                with self.assertRaisesRegex(ValueError, "search_type: semantic"):
+                    self.settings(search_type, workers=2)
+                self.settings(search_type, workers=1)
+        self.settings("semantic", workers=4)
+
+
 if __name__ == "__main__":
     unittest.main()

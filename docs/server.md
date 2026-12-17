@@ -173,6 +173,16 @@ must be plain names without folders that do not start with a dot.
 when its process stops is lost and reported only if the store is reachable.
 Jobs are visible to keys with the same scope and to admins.
 
+Uploaded files wait in `data_dir/incoming/<job id>/` until their job holds
+the scope's ingestion lock; only then are they moved into the scope's folder.
+A running job therefore never sees its files change, and a file appears in
+`GET /v1/documents` once its job starts.
+
+`DELETE /v1/documents/{name}` deletes the file's chunks first, then the file.
+If the vector store fails (503), the file stays and the call can be retried;
+it also removes chunks left behind by a file that is already gone. It answers
+404 only when there is neither a file nor a chunk.
+
 ## Time and load limits
 
 Protection against slow or runaway generations works in layers; configure
@@ -248,9 +258,20 @@ Every error body has one shape, and every response carries `X-Request-ID`
   `path`, `status`, `duration_ms`, and `caller` for each request. Use
   `--log-format text` and `--log-level debug` locally.
 - **Probes**: `/health` for liveness, `/ready` for readiness.
-- **Scaling**: run several workers or replicas with Redis sessions; the
-  vector store must be a server (Qdrant, Chroma server), not a local
-  directory shared between processes.
+- **Scaling**: several workers or replicas need:
+  - Redis sessions (`sessions.backend: redis`), which also share jobs and
+    ingestion locks;
+  - a vector store server (Qdrant, Chroma server), not a local directory;
+  - `search_type: semantic`. The `bm25` and `hybrid` modes keep their lexical
+    index in each process, so after one worker ingests or deletes, the others
+    would miss new documents or keep returning deleted ones. The server
+    refuses to start with them and `http.workers > 1`; with several replicas
+    of one worker each, you must choose `semantic` yourself;
+  - one `ingestion.data_dir` that every replica sees, such as a shared
+    (ReadWriteMany) volume. Uploads are files: a replica that does not see
+    them cannot list, delete, or re-ingest them. Without a shared volume,
+    send all `/v1/documents`, `/v1/jobs`, and `/v1/admin/sync` traffic to
+    one replica. Object storage such as S3 is not supported yet.
 - **Proxies**: uvicorn honors `X-Forwarded-*` headers. Put TLS and request
   size limits in the reverse proxy too: uploads are buffered before the size
   check.

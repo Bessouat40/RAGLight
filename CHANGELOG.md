@@ -65,7 +65,10 @@ there are no compatibility shims for v3. Follow the
   error codes and request ids, with JSON logs. A Dockerfile and a compose
   stack (Ollama, Qdrant, Redis) are in `deploy/`. Generation deadlines
   (504 `generation_timeout`), SSE keepalives, and a per-worker concurrency
-  cap (503 `overloaded`) bound slow or runaway answers. See `docs/server.md`.
+  cap (503 `overloaded`) bound slow or runaway answers. Uploads are moved into
+  place only under their scope's ingestion lock, and deletions remove chunks
+  before files so they can be retried. Lexical search modes require a single
+  worker. See `docs/server.md`.
 - `RAGPipeline.stream`/`astream(on_sources=...)` reports the retrieved
   sources before the first chunk, and `FolderSource(metadata=...)` stamps
   fixed values such as a tenant on every chunk of a folder.
