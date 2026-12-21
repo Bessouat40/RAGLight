@@ -300,6 +300,28 @@ class BudgetTests(unittest.TestCase):
                 max_context_chars=0,
             )
 
+    def test_shortening_never_expands_block_longer_than_original_text(self):
+        # 220 chars exceeds _PREVIEW_CHARS (200), but adding the 62-char omission note
+        # would produce a longer rendered block (~269 chars) instead of saving space.
+        text = "a" * 220
+        payload = decide(
+            [
+                step(
+                    1,
+                    "retrieve",
+                    {"query": "a"},
+                    content="x",
+                    sources=[chunk(text, 0)],
+                    citations=[1],
+                )
+            ],
+            max_context_chars=100,
+        )
+
+        item = payload["memory"]["evidence"][0]
+        self.assertFalse(item["omitted"])
+        self.assertEqual(item["text"], text)
+
 
 if __name__ == "__main__":
     unittest.main()
