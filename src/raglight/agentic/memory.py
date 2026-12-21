@@ -51,7 +51,11 @@ class _Block:
             return 0
         before = len(self.render())
         self.omitted = True
-        return before - len(self.render())
+        saved = before - len(self.render())
+        if saved <= 0:
+            self.omitted = False
+            return 0
+        return saved
 
 
 @dataclass(frozen=True, slots=True)
