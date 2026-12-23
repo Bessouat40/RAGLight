@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import unittest
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
@@ -117,15 +118,41 @@ class HealthTests(ServerTestCase):
             (200, {"status": "ok"}), (response.status_code, response.json())
         )
 
-    def test_readiness_checks_the_vector_store_and_sessions(self):
-        self.assertEqual(200, self.client.get("/ready").status_code)
+    def test_readiness_reports_both_stores_as_healthy(self):
+        response = self.client.get("/ready")
 
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("ready", response.json()["status"])
+        self.assertEqual(
+            {"sessions": "ok", "vector_store": "ok"}, response.json()["checks"]
+        )
+
+    def test_readiness_reports_vector_store_failure(self):
         self.store.healthy = False
         response = self.client.get("/ready")
 
         self.assertEqual(503, response.status_code)
+        self.assertEqual("unavailable", response.json()["status"])
         self.assertEqual("unavailable", response.json()["checks"]["vector_store"])
         self.assertEqual("ok", response.json()["checks"]["sessions"])
+
+    def test_readiness_reports_session_store_failure(self):
+        self.sessions.ping = AsyncMock(side_effect=ConnectionError("sessions down"))
+        response = self.client.get("/ready")
+
+        self.assertEqual(503, response.status_code)
+        self.assertEqual("unavailable", response.json()["status"])
+        self.assertEqual("unavailable", response.json()["checks"]["sessions"])
+        self.assertEqual("ok", response.json()["checks"]["vector_store"])
+
+    def test_liveness_stays_ok_when_both_stores_are_down(self):
+        self.store.healthy = False
+        self.sessions.ping = AsyncMock(side_effect=ConnectionError("sessions down"))
+
+        response = self.client.get("/health")
+
+        self.assertEqual(200, response.status_code)
+        self.assertEqual({"status": "ok"}, response.json())
 
     def test_the_openapi_schema_is_published(self):
         paths = self.client.get("/openapi.json").json()["paths"]
